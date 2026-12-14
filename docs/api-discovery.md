@@ -32,6 +32,11 @@ Sample response shape: see `Sources/EGOMac/EGOClient.swift` `EGORow`.
 Live rows have `plaka_no`, `lat`, `lng`, `saniye`. Scheduled rows have
 `arac_no="-"` and a single `sure` text.
 
+Since Dec 2026 two fields are objects instead of strings: `doluluk`
+(`{"densityLevel":"yoğun","snapshotTime":…}`, `{"message":"no data"}`, `{}`
+or `null`) and the new `trafik`
+(`{"label":"Normal","trafficLevel":"normal","avgDelayMinutes":0.1,…}`).
+
 ### 2. `mblSrv14/service.asp?FNC=Otobus&HAT={lineCode}&DURAK={stopNo}`
 
 Every live bus on `lineCode`, with ETA computed against `stopNo`. Sorted by

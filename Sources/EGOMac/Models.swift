@@ -9,7 +9,6 @@ struct Bus: Identifiable, Hashable {
     let plate: String?            // "06 DY 3531"
     let vehicleId: String?        // "13-406" (legacy bracket value or new arac_no)
     let speedKmh: Int?
-    let stopPosition: String?     // "57/24" (userStopSeq/busStopSeq) — stable legacy format
     let scheduleNote: String?     // "Sonraki Hareket Saati İlk Duraktan 11:20 / 9 dk Sonra"
     let isOzel: Bool              // ÖHO (private operator)
     let attributes: [String]      // ["Körüklü", "Engelli"]
@@ -21,7 +20,7 @@ struct Bus: Identifiable, Hashable {
     let latitude: Double?         // 39.872116
     let longitude: Double?        // 32.81625
     let headingDegrees: Int?      // 0..360, EGO calls this `aci`
-    let occupancy: String?        // "Dolu" / "Boş" / "Orta" — raw label from API
+    let occupancy: String?        // raw label: "boş" / "az yoğun" / "yoğun" (densityLevel), formerly "Dolu" / "Orta" / "Boş"
     let lastUpdate: Date?         // parsed from `konum_tarihi` ("09.05.2026 12:58:19")
     let busStopSeq: Int?          // bus's current position in the route (1..N)
     let userStopSeq: Int?         // user's selected stop position in the route (1..N)
@@ -35,7 +34,6 @@ struct Bus: Identifiable, Hashable {
         plate: String? = nil,
         vehicleId: String? = nil,
         speedKmh: Int? = nil,
-        stopPosition: String? = nil,
         scheduleNote: String? = nil,
         isOzel: Bool = false,
         attributes: [String] = [],
@@ -57,7 +55,6 @@ struct Bus: Identifiable, Hashable {
         self.plate = plate
         self.vehicleId = vehicleId
         self.speedKmh = speedKmh
-        self.stopPosition = stopPosition
         self.scheduleNote = scheduleNote
         self.isOzel = isOzel
         self.attributes = attributes
@@ -107,6 +104,16 @@ struct Bus: Identifiable, Hashable {
         guard let user = userStopSeq, let bus = busStopSeq else { return nil }
         return user - bus
     }
+
+    /// "56/57" — bus's sequence on the route / the user's stop sequence.
+    /// The one display format for every screen.
+    var stopPosition: String? {
+        guard let user = userStopSeq, let bus = busStopSeq else { return nil }
+        return "\(bus)/\(user)"
+    }
+
+    /// "17 km/sa".
+    var speedText: String? { speedKmh.map { "\($0) km/sa" } }
 
     /// Stable key used to dedup notifications across refreshes.
     /// Includes stopNo so the same bus reaching two of your stops still alerts.

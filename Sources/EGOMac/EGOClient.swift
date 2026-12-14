@@ -353,10 +353,24 @@ actor EGOClient {
                 throw EGOError.serverMessage(envelope.message ?? "")
             }
             return envelope.table ?? []
-        } catch let DecodingError.dataCorrupted(ctx) {
-            throw EGOError.decoding(ctx.debugDescription)
-        } catch {
-            throw error
+        } catch let error as DecodingError {
+            DebugLog.log("decode failed \(url.query ?? ""): \(error)")
+            throw EGOError.decoding(Self.describe(error))
+        }
+    }
+
+    /// Short, field-level summary of a decoding failure for the UI
+    /// (e.g. "table[3].doluluk: Expected String").
+    private static func describe(_ error: DecodingError) -> String {
+        switch error {
+        case .typeMismatch(_, let ctx), .valueNotFound(_, let ctx),
+             .keyNotFound(_, let ctx), .dataCorrupted(let ctx):
+            let path = ctx.codingPath.map { $0.intValue.map { "[\($0)]" } ?? ".\($0.stringValue)" }
+                .joined()
+                .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            return path.isEmpty ? ctx.debugDescription : "\(path): \(ctx.debugDescription)"
+        @unknown default:
+            return String(describing: error)
         }
     }
 
@@ -656,7 +670,9 @@ private struct EGOEnvelope<Row: Decodable>: Decodable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.table = try? c.decode([Row].self, forKey: .table)
+        // Throw instead of swallowing: a single drifted field used to empty the
+        // whole table silently, which the UI rendered as "no buses".
+        self.table = try c.decodeIfPresent([Row].self, forKey: .table)
         self.message = try? c.decode(String.self, forKey: .message)
         self.status = (try? c.decode(String.self, forKey: .status)) ?? "TRUE"
     }
@@ -722,6 +738,22 @@ private struct GecisRow: Decodable {
     }
 }
 
+/// `doluluk` was a plain label ("Dolu") until Dec 2026; now it is an object:
+/// `{ "densityLevel": "yoğun", "snapshotTime": … }`, `{ "message": "no data" }`
+/// or `{}`. Accept both shapes.
+private struct OccupancyField: Decodable {
+    let label: String?
+
+    init(from decoder: Decoder) throws {
+        if let raw = try? decoder.singleValueContainer().decode(String.self) {
+            label = raw.nonEmpty
+            return
+        }
+        struct Density: Decodable { let densityLevel: String? }
+        label = (try? Density(from: decoder))?.densityLevel.nonEmpty
+    }
+}
+
 /// A single row from `table[]`. EGO sends every value as a string, so we keep
 /// them strings and parse on demand inside `toBus`. `arac_no == "-"` (or empty)
 /// signals a scheduled-only row that has no plate / no GPS / no ETA.
@@ -743,7 +775,7 @@ private struct EGORow: Decodable {
     let secili_durak_no: String?
     let secili_durak_sira_no: String?
     let aci: String?
-    let doluluk: String?
+    let doluluk: OccupancyField?
     let konum_tarihi: String?
     let yon: String?
     let durum: String?
@@ -784,13 +816,6 @@ private struct EGORow: Decodable {
         // --- Stop sequence numbers ---
         let busSeq = durak_sira_no.flatMap { Int($0) }
         let userSeq = secili_durak_sira_no.flatMap { Int($0) }
-        let stopPosition: String? = {
-            if let user = userSeq, let bus = busSeq {
-                return "\(user)/\(bus)"
-            }
-            return nil
-        }()
-
         // --- Speed ("24 km" → 24) ---
         let speedKmh: Int? = {
             guard let h = hiz else { return nil }
@@ -831,7 +856,6 @@ private struct EGORow: Decodable {
             plate: plate,
             vehicleId: aracId,
             speedKmh: speedKmh,
-            stopPosition: stopPosition,
             scheduleNote: scheduleNote,
             isOzel: isOzel,
             attributes: attrs,
@@ -840,7 +864,7 @@ private struct EGORow: Decodable {
             latitude: latVal,
             longitude: lngVal,
             headingDegrees: heading,
-            occupancy: doluluk?.nonEmpty,
+            occupancy: doluluk?.label,
             lastUpdate: lastSeen,
             busStopSeq: busSeq,
             userStopSeq: userSeq,

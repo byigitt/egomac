@@ -633,14 +633,10 @@ private struct BusRow: View {
         return base.opacity(isHovered ? 0.7 : 1.0)
     }
 
-    /// "Leaving" heuristic: speed reported AND bus is past the user's stop.
-    /// queue format: "TOTAL/CURRENT". User stop is at TOTAL position; bus at CURRENT.
-    /// If CURRENT >= TOTAL the bus is at or past the stop.
+    /// "Leaving": the bus is at or past the user's stop.
     private var isLeaving: Bool {
-        guard let pos = bus.stopPosition else { return false }
-        let parts = pos.split(separator: "/").compactMap { Int($0) }
-        guard parts.count == 2 else { return false }
-        return parts[1] >= parts[0]
+        guard let away = bus.stopsAway else { return false }
+        return away <= 0
     }
 
     private var badge: some View {
@@ -673,8 +669,8 @@ private struct BusRow: View {
                 }
                 if !bus.attributes.isEmpty || bus.speedKmh != nil {
                     HStack(spacing: 4) {
-                        if let speed = bus.speedKmh {
-                            Text("Hız: \(speed) km")
+                        if let speed = bus.speedText {
+                            Text("Hız: \(speed)")
                                 .font(.system(size: 9.5))
                         }
                         if !bus.attributes.isEmpty {
@@ -855,15 +851,12 @@ private struct ExpandedSchedule: View {
             if let vid = bus.vehicleId {
                 ScheduleDetailRow(label: "Araç ID", value: vid, mono: true)
             }
-            if let speed = bus.speedKmh {
-                ScheduleDetailRow(label: "Hız", value: "\(speed) km/s", mono: false)
+            if let speed = bus.speedText {
+                ScheduleDetailRow(label: "Hız", value: speed, mono: false)
             }
-            if let pos = bus.stopPosition {
-                let parts = pos.split(separator: "/").compactMap { Int($0) }
-                let detail = parts.count == 2
-                    ? "\(parts[1]) / \(parts[0]) (durağına \(max(parts[0] - parts[1], 0)) durak kaldı)"
-                    : pos
-                ScheduleDetailRow(label: "Konum", value: detail, mono: false)
+            if let pos = bus.stopPosition, let away = bus.stopsAway {
+                let detail = away > 0 ? "durağına \(away) durak kaldı" : "durağa ulaştı"
+                ScheduleDetailRow(label: "Konum", value: "\(pos) (\(detail))", mono: false)
             }
             if !bus.attributes.isEmpty {
                 ScheduleDetailRow(label: "Özellik", value: bus.attributes.joined(separator: ", "), mono: false)
@@ -901,7 +894,7 @@ private struct LineBusRow: View {
                 .font(.system(size: 10.5, design: .monospaced))
                 .foregroundStyle(.secondary)
 
-            // Stop position (e.g. "42/57" — bus at sequence 42, you're at 57)
+            // Stop position ("42/57" — bus at sequence 42, your stop is 57)
             if let pos = bus.stopPosition {
                 Text("· \(pos)")
                     .font(.system(size: 10, design: .monospaced))
@@ -923,8 +916,9 @@ private struct LineBusRow: View {
     /// Subtle hue based on the raw occupancy label. Kept text-only on purpose.
     private func occupancyColor(_ raw: String) -> Color {
         switch raw.lowercased() {
-        case let s where s.contains("dolu"):  return EGOTheme.red.opacity(0.85)
-        case let s where s.contains("orta"):  return Color.orange.opacity(0.9)
+        // Checked before "yoğun" — "az yoğun" contains it.
+        case let s where s.contains("orta") || s.contains("az yoğun"):  return Color.orange.opacity(0.9)
+        case let s where s.contains("dolu") || s.contains("yoğun"):  return EGOTheme.red.opacity(0.85)
         case let s where s.contains("boş"):   return Color.green.opacity(0.85)
         default: return Color.secondary.opacity(0.6)
         }
