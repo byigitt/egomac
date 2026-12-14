@@ -136,9 +136,14 @@ struct StopWidgetView: View {
         }
     }
 
-    /// "3 dk" on small widgets; "3 · 27 · 47 dk" on medium.
+    /// "3 dk" on small widgets; "3 · 27 · 47 dk" on medium. Without a bus on the road,
+    /// the departure note — just its time ("00:01") where space is tight.
     private func times(_ line: LineArrivals) -> String {
-        guard !line.buses.isEmpty else { return line.note ?? "—" }
+        guard !line.buses.isEmpty else {
+            guard let note = line.note else { return "—" }
+            if family == .systemMedium { return note }
+            return note.range(of: #"\d{1,2}:\d{2}"#, options: .regularExpression).map { String(note[$0]) } ?? note
+        }
         let remaining = line.buses.map { ETA.remaining($0.seconds, since: entry.fetchedAt, now: entry.date) }
         if family == .systemMedium {
             return ETA.list(Array(remaining.prefix(3)))

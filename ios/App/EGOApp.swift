@@ -29,7 +29,17 @@ struct RootView: View {
         }
         .onOpenURL { url in
             guard let number = DeepLink.stopNumber(from: url) else { return }
-            linkedStop = store.stops.first { $0.number == number } ?? StopInfo(number: number, name: "Durak \(number)")
+            if let saved = store.stops.first(where: { $0.number == number }) {
+                linkedStop = saved
+                return
+            }
+            // Open right away; the name fills in once EGO answers (same id, so the sheet stays).
+            linkedStop = StopInfo(number: number, name: "Durak \(number)")
+            Task {
+                if let info = try? await EGOAPI.stop(number: number), linkedStop?.number == number {
+                    linkedStop = info
+                }
+            }
         }
         .sheet(item: $linkedStop) { stop in
             NavigationStack { StopDetailView(stop: stop).routes() }

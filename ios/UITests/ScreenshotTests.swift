@@ -101,6 +101,28 @@ final class ScreenshotTests: XCTestCase {
         if off.waitForExistence(timeout: 3) { off.tap() }
     }
 
+    /// Needs an EGO "Durak" widget on the home screen page last shown. Screenshots it,
+    /// taps it, and expects the app to open that stop (`egoapp://stop/…`).
+    func testWidget() {
+        XCUIDevice.shared.press(.home)
+        sleep(3)
+        snap("w1-ana-ekran")
+
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let tree = XCTAttachment(string: springboard.debugDescription)
+        tree.name = "w-springboard-tree"
+        tree.lifetime = .keepAlways
+        add(tree)
+
+        let widget = springboard.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS[c] %@ OR label CONTAINS[c] %@", "SK.", "Durak")).firstMatch
+        XCTAssertTrue(widget.waitForExistence(timeout: 5), "EGO widget not found on this home screen page")
+        widget.tap()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        sleep(3)
+        snap("w2-widgettan-acilan")
+    }
+
     /// Frames right after switching "Yakınımda" to buses, to see how the switch settles.
     func testNearbyBusesTimeline() {
         app.tabBars.buttons["Yakınımda"].tap()
