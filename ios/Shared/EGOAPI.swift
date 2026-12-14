@@ -46,6 +46,13 @@ enum EGOAPI {
         return rows.compactMap(\.info).sorted { ($0.distance ?? .max) < ($1.distance ?? .max) }
     }
 
+    /// A line's stops in route order, each with today's scheduled pass times.
+    /// Ring lines start and end at the same stop.
+    static func route(line: String) async throws -> [RouteStop] {
+        let rows: [RouteRow] = try await get(hibrit, fnc: "DuraklardanGecisSaatleri", ["HAT": line])
+        return rows.compactMap(\.stop).sorted { $0.sequence < $1.sequence }
+    }
+
     /// Today's scheduled pass times ("06:40") of `line` at `stop`. EGO only
     /// serves the current day type.
     static func passTimes(line: String, stop: String) async throws -> [String] {
@@ -201,6 +208,22 @@ private struct StopRow: Decodable {
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .filter { !$0.isEmpty } ?? []
         )
+    }
+}
+
+private struct RouteRow: Decodable {
+    let sira: Lenient?
+    let kod: Lenient?
+    let ad: Lenient?
+    let saat: Lenient?
+
+    var stop: RouteStop? {
+        guard let sequence = sira?.int, let number = kod?.string else { return nil }
+        // "06:20   06:35   06:50   " → minutes since midnight.
+        let times = (saat?.string ?? "")
+            .split(whereSeparator: \.isWhitespace)
+            .compactMap { RouteStop.minutes(String($0)) }
+        return RouteStop(sequence: sequence, number: number, name: ad?.string ?? number, times: times)
     }
 }
 

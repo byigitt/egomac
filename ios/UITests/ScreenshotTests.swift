@@ -37,6 +37,33 @@ final class ScreenshotTests: XCTestCase {
         app.tabBars.buttons["Yakınımda"].tap()
         sleep(6)
         snap("5-yakinimda")
+
+        // Trip planning from the current location.
+        app.tabBars.buttons["Git"].tap()
+        let destination = app.searchFields.firstMatch
+        XCTAssertTrue(destination.waitForExistence(timeout: 10))
+        destination.tap()
+        // `TRIP_DESTINATION=... bash ios/screenshots.sh` (xcodebuild forwards TEST_RUNNER_*).
+        let target = ProcessInfo.processInfo.environment["TRIP_DESTINATION"].flatMap { $0.isEmpty ? nil : $0 }
+        destination.typeText(target ?? "Ulus Meydanı")
+        sleep(2)
+        let suggestion = firstHittableRow()
+        snap("6-git-arama")
+        suggestion.tap()
+        XCTAssertTrue(waitForTripResults())
+        snap("7-git-sonuc")
+    }
+
+    /// Results are in once the "Rota aranıyor…" row is gone.
+    private func waitForTripResults(timeout: TimeInterval = 20) -> Bool {
+        let loading = app.staticTexts["Rota aranıyor…"]
+        let deadline = Date().addingTimeInterval(timeout)
+        sleep(2)
+        while Date() < deadline {
+            if !loading.exists { sleep(1); return true }
+            sleep(1)
+        }
+        return false
     }
 
     /// First NavigationLink row on screen (loading spinners aren't buttons;

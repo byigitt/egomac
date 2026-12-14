@@ -6,12 +6,15 @@
 #   bash ios/screenshots.sh                    # simulator "iPhone 17 Pro"
 #   bash ios/screenshots.sh --sim "iPhone Air"
 #   bash ios/screenshots.sh --device baris     # connected iPhone (keep it unlocked)
+#   TRIP_DESTINATION="Kızılay" bash ios/screenshots.sh --device baris
 set -euo pipefail
 cd "$(dirname "$0")"
 
 MODE="${1:---sim}"
 NAME="${2:-iPhone 17 Pro}"
 RESULT="$(mktemp -d)/screens.xcresult"
+# xcodebuild passes TEST_RUNNER_-prefixed variables to the UI test process.
+export TEST_RUNNER_TRIP_DESTINATION="${TRIP_DESTINATION:-}"
 OUT="screenshots"
 
 xcodegen generate --quiet

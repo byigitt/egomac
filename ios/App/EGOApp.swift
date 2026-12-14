@@ -22,6 +22,8 @@ struct RootView: View {
         TabView {
             StopsView()
                 .tabItem { Label("Duraklar", systemImage: "bus.fill") }
+            TripView()
+                .tabItem { Label("Git", systemImage: "arrow.triangle.turn.up.right.diamond.fill") }
             NearbyMapView()
                 .tabItem { Label("Yakınımda", systemImage: "map.fill") }
         }

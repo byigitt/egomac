@@ -57,6 +57,35 @@ struct LineArrivals: Hashable, Identifiable, Sendable {
     var soonest: Int? { buses.first?.seconds }
 }
 
+/// One stop on a line's route with today's scheduled pass times.
+struct RouteStop: Hashable, Sendable {
+    let sequence: Int
+    let number: String
+    let name: String
+    /// Minutes since midnight, ascending. Night services after midnight are
+    /// shifted past 24:00 so the list stays ordered.
+    let times: [Int]
+
+    init(sequence: Int, number: String, name: String, times: [Int]) {
+        self.sequence = sequence
+        self.number = number
+        self.name = name
+        self.times = times.map { $0 < Self.serviceDayStart ? $0 + 24 * 60 : $0 }.sorted()
+    }
+
+    /// EGO's service day ends after the last night bus (~03:00).
+    static let serviceDayStart = 4 * 60
+
+    /// "06:40" → 400.
+    static func minutes(_ text: String) -> Int? {
+        let parts = text.split(separator: ":")
+        guard parts.count == 2, let hour = Int(parts[0]), let minute = Int(parts[1]),
+              (0..<24).contains(hour), (0..<60).contains(minute)
+        else { return nil }
+        return hour * 60 + minute
+    }
+}
+
 enum ETA {
     static func text(_ seconds: Int) -> String {
         seconds < 60 ? "şimdi" : "\(seconds / 60) dk"
