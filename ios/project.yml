@@ -1,0 +1,77 @@
+# Generate the Xcode project with `xcodegen` (brew install xcodegen), then
+# open EGO.xcodeproj. The .xcodeproj and Info.plists are generated, not committed.
+name: EGO
+options:
+  bundleIdPrefix: com.byigitt.ego
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+    # Free "Personal Team" of the repo owner; change it to your own team ID to build.
+    DEVELOPMENT_TEAM: AY9JU269HR
+    TARGETED_DEVICE_FAMILY: "1"
+targets:
+  EGO:
+    type: application
+    platform: iOS
+    sources:
+      - App
+      - Shared
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: EGO
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSLocationWhenInUseUsageDescription: Yakınındaki EGO duraklarını haritada göstermek için kullanılır.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.byigitt.ego
+            CFBundleURLSchemes: [egoapp]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.byigitt.ego
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    dependencies:
+      - target: EGOWidget
+  EGOWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Widget
+      - Shared
+    info:
+      path: Widget/Info.plist
+      properties:
+        CFBundleDisplayName: EGO
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.byigitt.ego.widget
+  EGOScreenshots:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - UITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.byigitt.ego.screenshots
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: EGO
+schemes:
+  EGO:
+    build:
+      targets:
+        EGO: all
+        EGOWidget: all
+    run:
+      config: Debug
+    test:
+      targets:
+        - EGOScreenshots

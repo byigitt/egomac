@@ -1,0 +1,99 @@
+import CoreLocation
+import SwiftUI
+
+struct StopInfo: Codable, Hashable, Identifiable, Sendable {
+    let number: String
+    let name: String
+    var latitude: Double?
+    var longitude: Double?
+    /// Metres from the search point (nearby search only).
+    var distance: Int?
+    /// Lines serving the stop (nearby search only).
+    var lines: [String] = []
+
+    var id: String { number }
+
+    var coordinate: CLLocationCoordinate2D? {
+        guard let latitude, let longitude else { return nil }
+        return CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+}
+
+struct Bus: Hashable, Identifiable, Sendable {
+    let line: String
+    let plate: String
+    /// Seconds until the bus reaches the stop; 0 once it has passed.
+    let seconds: Int
+    let passed: Bool
+    let latitude: Double?
+    let longitude: Double?
+    let busSequence: Int?
+    let stopSequence: Int?
+    /// "boş" / "az yoğun" / "yoğun".
+    let occupancy: String?
+
+    var id: String { plate }
+
+    var stopsAway: Int? {
+        guard let busSequence, let stopSequence else { return nil }
+        return stopSequence - busSequence
+    }
+
+    var coordinate: CLLocationCoordinate2D? {
+        guard let latitude, let longitude else { return nil }
+        return CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+}
+
+/// Live buses (soonest first) for one line at one stop, or the next
+/// departure note while no bus is on the road.
+struct LineArrivals: Hashable, Identifiable, Sendable {
+    let line: String
+    let route: String
+    var buses: [Bus]
+    var note: String?
+
+    var id: String { line }
+    var soonest: Int? { buses.first?.seconds }
+}
+
+enum ETA {
+    static func text(_ seconds: Int) -> String {
+        seconds < 60 ? "şimdi" : "\(seconds / 60) dk"
+    }
+
+    /// "19 · 26 dk" — one unit for the whole list so it fits on one line.
+    static func list(_ seconds: [Int]) -> String {
+        guard seconds.contains(where: { $0 >= 60 }) else { return "şimdi" }
+        return seconds.map { $0 < 60 ? "şimdi" : "\($0 / 60)" }.joined(separator: " · ") + " dk"
+    }
+
+    /// Seconds left after `elapsed` has passed since the data was fetched.
+    static func remaining(_ seconds: Int, since fetchedAt: Date, now: Date = .now) -> Int {
+        max(0, seconds - Int(now.timeIntervalSince(fetchedAt)))
+    }
+}
+
+extension Color {
+    static let ego = Color(red: 0.84, green: 0.12, blue: 0.16)
+
+    static func occupancy(_ label: String) -> Color {
+        let value = label.lowercased()
+        if value.contains("az yoğun") || value.contains("orta") { return .orange }
+        if value.contains("yoğun") || value.contains("dolu") { return .red }
+        return .green
+    }
+}
+
+/// Deep link the widget opens: `egoapp://stop/10940`.
+enum DeepLink {
+    static func stop(_ number: String) -> URL {
+        URL(string: "egoapp://stop/\(number)")!
+    }
+
+    static func stopNumber(from url: URL) -> String? {
+        guard url.scheme == "egoapp", url.host() == "stop" else { return nil }
+        let number = url.lastPathComponent
+        return number.allSatisfy(\.isNumber) && !number.isEmpty ? number : nil
+    }
+}

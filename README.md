@@ -55,6 +55,25 @@ open "/Applications/EGO Mac.app"
 
 Login Items'a ekle: **Sistem Ayarları → Genel → Giriş Öğeleri ve Eklentiler → "+" → /Applications/EGO Mac.app**
 
+### iOS uygulaması (`ios/`)
+
+Native SwiftUI, iOS 17+, dış bağımlılık yok. Uygulama ve widget aynı EGO istemcisini (`ios/Shared`) kullanıyor.
+
+- **Duraklar**: kayıtlı duraklarda canlı ETA (20 sn'de bir yenilenir), sunucudan durak arama, ★ ile kaydet, sırala/sil
+- **Hat detayı**: hattaki otobüsler haritada ve listede (kaç durak kaldı, doluluk), durağından bugünkü geçiş saatleri
+- **Bildirim**: 🔔 → sıradaki otobüs için "2 / 5 / 10 dk kala haber ver" (yerel bildirim, uygulama açıkken her yenilemede yeniden ayarlanır)
+- **Yakınımda**: haritada çevredeki duraklar, dokununca o durağın canlı tablosu
+- **Widget**: ana ekran (küçük/orta) ve kilit ekranı; düzenle → durak numarası. Dokununca uygulamada o durak açılır
+
+```bash
+brew install xcodegen
+cd ios && xcodegen && open EGO.xcodeproj
+```
+
+Ekran görüntüleri: `bash ios/screenshots.sh --device <iPhone adı>` (ya da `--sim "iPhone 17 Pro"`) ana ekranları gerçek EGO verisiyle gezip `ios/screenshots/`'a kaydeder. Kayıtlı duraklara dokunmaz.
+
+iPhone'a kurmak için ücretsiz Apple ID yeterli: Xcode › Settings › Accounts'a Apple ID'ni ekle, `ios/project.yml`'daki `DEVELOPMENT_TEAM`'i kendi team ID'nle ve bundle id'yi kendine göre (`com.byigitt.ego` → `com.<sen>.ego`) değiştirip `xcodegen`'i yeniden çalıştır. Xcode'da iOS platformu yüklü değilse üst bardaki **Get** ile indir. Telefonu kabloyla bağla, telefonda Ayarlar › Gizlilik ve Güvenlik › Geliştirici Modu'nu aç, Run'a bas. İlk açılışta Ayarlar › Genel › VPN ve Cihaz Yönetimi'nden geliştiriciye güven. Ücretsiz hesapla kurulan uygulama 7 gün sonra yeniden Run gerektirir.
+
 ### Kaynaktan geliştirme
 
 ```bash
