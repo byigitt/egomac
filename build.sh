@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
 
 APP_NAME="EGO Mac"
 BUNDLE_ID="dev.local.egomac"
-BUNDLE_VERSION="1.0"
+BUNDLE_VERSION="1.2"
 
 echo "▸ Building EGOMac (release)…"
 swift build -c release
