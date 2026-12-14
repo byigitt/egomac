@@ -37,11 +37,7 @@ final class ScreenshotTests: XCTestCase {
         app.tabBars.buttons["Yakınımda"].tap()
         sleep(6)
         snap("5-yakinimda")
-        let tree = XCTAttachment(string: app.debugDescription)
-        tree.name = "yakinimda-tree"
-        tree.lifetime = .keepAlways
-        add(tree)
-        tapBusesSegment()
+        tapMode("Otobüsler")
         sleep(6)
         snap("5b-yakinimda-otobus")
 
@@ -66,11 +62,30 @@ final class ScreenshotTests: XCTestCase {
         snap("8-git-detay")
     }
 
-    /// Taps the "Otobüsler" (middle) segment by position: iOS 26 doesn't expose SwiftUI's
-    /// segmented picker as a segmentedControl, and other tabs' screens stay in the tree with
-    /// same-named elements that still report as hittable.
-    private func tapBusesSegment() {
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.087)).tap()
+    /// Frames right after switching "Yakınımda" to buses, to see how the switch settles.
+    func testNearbyBusesTimeline() {
+        app.tabBars.buttons["Yakınımda"].tap()
+        sleep(5)
+        snap("t0-duraklar")
+        tapMode("Otobüsler")
+        for (index, delay) in [0.3, 0.7, 1.0, 1.0, 2.0, 3.0, 4.0].enumerated() {
+            Thread.sleep(forTimeInterval: delay)
+            snap("t\(index + 1)-otobus")
+        }
+        tapMode("Hepsi")
+        sleep(4)
+        snap("t9-hepsi")
+        tapMode("Duraklar")
+        sleep(2)
+        snap("t10-duraklar")
+    }
+
+    /// Taps a "Yakınımda" mode button by its identifier: labels like "Otobüsler" and
+    /// "Duraklar" also exist in the tab bar and in other tabs' pushed screens.
+    private func tapMode(_ title: String) {
+        let button = app.buttons["nearby-mode-\(title)"]
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "mode button \(title) not found")
+        button.tap()
     }
 
     /// Results are in once the "Rota aranıyor…" row is gone.

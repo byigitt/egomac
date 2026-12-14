@@ -31,13 +31,18 @@ struct NearbyMapView: View {
         }
     }
 
-    /// Anything that changes what should be fetched; the poll restarts on change.
-    private struct LoadKey: Equatable {
-        let mode: Mode
+    /// The circle being searched; stops reload when it changes.
+    private struct Area: Equatable {
         let radius: Int
-        let line: String?
         let latitude: Int
         let longitude: Int
+    }
+
+    /// What the bus poll depends on; nil while buses aren't shown.
+    private struct BusQuery: Equatable {
+        let area: Area
+        let line: String?
+        let stops: [String]
     }
 
     /// Kızılay — used until (or unless) location is available.
@@ -59,6 +64,7 @@ struct NearbyMapView: View {
     @State private var tooFar = false
     @State private var stops: [StopInfo] = []
     @State private var buses: [NearbyBus] = []
+    @State private var loadingBuses = false
     @State private var sheet: Sheet?
     @State private var locationManager = CLLocationManager()
 
@@ -76,11 +82,20 @@ struct NearbyMapView: View {
         Set(stops.flatMap(\.lines) + buses.map(\.bus.line)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
-    private var loadKey: LoadKey {
-        LoadKey(
-            mode: mode, radius: radius, line: lineFilter,
-            latitude: Int((center?.latitude ?? 0) * 10_000), longitude: Int((center?.longitude ?? 0) * 10_000)
-        )
+    private var area: Area {
+        Area(radius: radius, latitude: Int((center?.latitude ?? 0) * 10_000), longitude: Int((center?.longitude ?? 0) * 10_000))
+    }
+
+    /// Bus stops whose feeds are merged for live buses (station feeds only carry timetable rows).
+    private var busFeeds: [StopInfo] {
+        Array(stops
+            .filter { stop in !stop.isStation && (lineFilter.map { stop.lines.contains($0) } ?? true) }
+            .prefix(Self.busFeedStops))
+    }
+
+    private var busQuery: BusQuery? {
+        guard mode != .stops, !tooFar else { return nil }
+        return BusQuery(area: area, line: lineFilter, stops: busFeeds.map(\.number))
     }
 
     var body: some View {
@@ -118,7 +133,8 @@ struct NearbyMapView: View {
             tooFar = Int(context.region.span.latitudeDelta * 111_000 / 2) > Self.maxVisibleRadius
         }
         .onChange(of: radius) { _, newRadius in zoom(to: newRadius) }
-        .polling(every: 15, id: loadKey) { await load() }
+        .task(id: area) { await loadStops() }
+        .polling(every: 15, id: busQuery) { await loadBuses() }
         .sheet(item: $sheet) { sheet in
             NavigationStack {
                 switch sheet {
@@ -142,10 +158,7 @@ struct NearbyMapView: View {
 
     private var controls: some View {
         VStack(spacing: 8) {
-            Picker("Göster", selection: $mode) {
-                ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
+            modePicker
 
             HStack {
                 Menu {
@@ -170,6 +183,9 @@ struct NearbyMapView: View {
 
                 Spacer()
 
+                if loadingBuses && mode != .stops {
+                    ProgressView().controlSize(.mini)
+                }
                 Text(tooFar ? "Yakınlaş" : summary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -179,6 +195,30 @@ struct NearbyMapView: View {
         .padding(10)
         .background(.regularMaterial, in: .rect(cornerRadius: 16))
         .padding(.horizontal)
+    }
+
+    /// Plain buttons rather than a segmented `Picker`: over the map, taps on the
+    /// picker's middle segment were dropped.
+    private var modePicker: some View {
+        HStack(spacing: 4) {
+            ForEach(Mode.allCases) { option in
+                Button {
+                    mode = option
+                } label: {
+                    Text(option.rawValue)
+                        .font(.subheadline.weight(mode == option ? .semibold : .regular))
+                        .foregroundStyle(mode == option ? Color.primary : Color.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                        .background(mode == option ? Color.primary.opacity(0.12) : .clear, in: .capsule)
+                        .contentShape(.capsule)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(mode == option ? .isSelected : [])
+                .accessibilityIdentifier("nearby-mode-\(option.rawValue)")
+            }
+        }
+        .padding(3)
+        .background(Color.primary.opacity(0.06), in: .capsule)
     }
 
     private var summary: String {
@@ -191,21 +231,22 @@ struct NearbyMapView: View {
 
     // MARK: - Loading
 
-    private func load() async {
+    private func loadStops() async {
         guard let center, !tooFar else { return }
         guard let found = try? await EGOAPI.nearbyStops(
             latitude: center.latitude, longitude: center.longitude, radius: radius, includeStations: true
         ), !Task.isCancelled else { return }
         stops = Array(found.prefix(Self.maxStops))
-        buses = mode == .stops ? [] : await loadBuses(around: center)
     }
 
     /// Live buses inside the circle, merged from the nearest stops' feeds.
-    private func loadBuses(around center: CLLocationCoordinate2D) async -> [NearbyBus] {
-        // Station feeds only carry timetable rows, never bus positions.
-        let feeds = stops
-            .filter { stop in !stop.isStation && (lineFilter.map { stop.lines.contains($0) } ?? true) }
-            .prefix(Self.busFeedStops)
+    /// Keeps the previous buses on screen until the new set is in.
+    private func loadBuses() async {
+        guard busQuery != nil, let center else { return }
+        let feeds = busFeeds
+        guard !feeds.isEmpty else { return }
+        loadingBuses = true
+        defer { loadingBuses = false }
         let reported = await withTaskGroup(of: [NearbyBus].self) { group in
             for stop in feeds {
                 group.addTask {
@@ -228,7 +269,9 @@ struct NearbyMapView: View {
                 nearest[candidate.id] = candidate
             }
         }
-        return Array(nearest.values)
+        // A newer query (mode, map move, filter) took over while this one was in flight.
+        guard !Task.isCancelled else { return }
+        buses = Array(nearest.values)
     }
 
     private func zoom(to radius: Int) {
