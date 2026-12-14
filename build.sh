@@ -67,6 +67,10 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
     <string>14.0</string>
     <key>LSUIElement</key>
     <true/>
+    <key>NSLocationUsageDescription</key>
+    <string>Yakınınızdaki EGO duraklarını bulmak için kullanılır.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Yakınınızdaki EGO duraklarını bulmak için kullanılır.</string>
     <key>NSSupportsAutomaticTermination</key>
     <false/>
     <key>NSSupportsSuddenTermination</key>

@@ -24,9 +24,15 @@ actor EGOClient {
     /// Base path is rotated by EGO between mblSrv9..mblSrv30; they all alias to
     /// the same handler. Pinning to one number keeps logs readable.
 
-    /// Public website used as a fallback for the line catalog and schedule
-    /// pages — see `docs/api-discovery.md`. The mobile JSON service does not
-    /// expose either of those.
+    /// Legacy `hibrit` JSON handlers referenced by the Android APK. Dead for a
+    /// long time, live again since Dec 2026 — see `docs/api-discovery.md`.
+    /// Same `{ table, message, status }` envelope as `service.asp`.
+    private static let hibritActionBase = URL(
+        string: "https://egocptsrvand.ego.gov.tr/hibrit/action.asp"
+    )!
+
+    /// Public website used for the schedule pages — see `docs/api-discovery.md`.
+    /// The mobile JSON service does not expose schedules.
     private static let webBase = URL(string: "https://www.ego.gov.tr")!
 
     /// Mirrors what the iOS Cep'te app sends. The website endpoints accept it
@@ -74,7 +80,7 @@ actor EGOClient {
     /// line: a live bus when one exists, a scheduled-departure row otherwise.
     func fetchBuses(stopNo: String) async throws -> [Bus] {
         let url = Self.url(fnc: "Otobusler", params: ["DURAK": stopNo])
-        let rows = try await callAPI(url: url)
+        let rows: [EGORow] = try await callAPI(url: url)
         return rows.enumerated().map { idx, row in
             row.toBus(stopNo: stopNo, sourceIndex: idx)
         }
@@ -89,7 +95,7 @@ actor EGOClient {
     /// dedicated endpoint.
     func fetchLineBuses(line: String, atStop stopNo: String) async throws -> [Bus] {
         let url = Self.url(fnc: "Otobus", params: ["HAT": line, "DURAK": stopNo])
-        let rows = try await callAPI(url: url)
+        let rows: [EGORow] = try await callAPI(url: url)
         let buses = rows.enumerated().map { idx, row in
             row.toBus(stopNo: stopNo, sourceIndex: idx)
         }
@@ -97,7 +103,8 @@ actor EGOClient {
         return buses.sorted(by: Self.lineOrder)
     }
 
-    /// Return every bus line known to EGO. Cached for 24h in-actor and on
+    /// Return every bus line known to EGO (rail lines dropped — the live-bus
+    /// and schedule endpoints only serve buses). Cached for 24h in-actor and on
     /// disk under `~/.ego-mac/lines.json`. Disk cache is used as a fast cold
     /// start when the network call hasn't completed yet.
     func fetchAllLines() async throws -> [Line] {
@@ -148,23 +155,44 @@ actor EGOClient {
         return lines
     }
 
+    /// `hibrit/action.asp?FNC=HatAra&QUERY=` — an empty query returns every
+    /// line (~670 rows) as JSON. Replaces the website's `/AjaxData/HatListesi*`
+    /// family, which started returning 404 in Dec 2026.
     private func fetchAllLinesUncached() async throws -> [Line] {
-        let url = Self.webBase.appendingPathComponent("AjaxData/HatListesi")
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue(Self.webUserAgent, forHTTPHeaderField: "User-Agent")
-        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        req.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
-        req.setValue("https://www.ego.gov.tr/hareketsaatleri", forHTTPHeaderField: "Referer")
-        req.httpBody = Data()                              // empty body — returns full list
-        let (data, response) = try await session.data(for: req)
-        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-            throw EGOError.httpStatus(http.statusCode)
-        }
-        guard let html = String(data: data, encoding: .utf8) else {
-            throw EGOError.invalidEncoding
-        }
-        return Self.parseHatListesi(html: html)
+        let rows: [HatRow] = try await callAPI(url: Self.hibritURL(fnc: "HatAra", params: ["QUERY": ""]))
+        var seen = Set<String>()
+        return rows.compactMap { $0.toLine() }.filter { seen.insert($0.code).inserted }
+    }
+
+    // MARK: - Stops (hibrit)
+
+    /// Server-side stop search (`FNC=Duraklar`) over names and stop numbers.
+    /// EGO caps the response at 30 rows.
+    func searchStops(query: String) async throws -> [StopSearchResult] {
+        let rows: [DurakRow] = try await callAPI(url: Self.hibritURL(fnc: "Duraklar", params: ["QUERY": query]))
+        return rows.compactMap { $0.toStop() }
+    }
+
+    /// Bus stops within `radiusMeters` of a coordinate (`FNC=YakinDuraklar`),
+    /// nearest first.
+    func nearbyStops(latitude: Double, longitude: Double, radiusMeters: Int) async throws -> [StopSearchResult] {
+        let url = Self.hibritURL(fnc: "YakinDuraklar", params: [
+            "LAT": String(latitude),
+            "LNG": String(longitude),
+            "MSF": String(radiusMeters),
+        ])
+        let rows: [DurakRow] = try await callAPI(url: url)
+        return rows.compactMap { $0.toStop() }
+            .sorted { ($0.distanceMeters ?? .max) < ($1.distanceMeters ?? .max) }
+    }
+
+    /// Scheduled pass times of `line` at `stopNo` (`FNC=DuraktanGecisSaatleri`).
+    /// EGO only returns the current day type (hafta içi / cumartesi / pazar),
+    /// and an empty list when the line doesn't serve the stop.
+    func fetchStopPassTimes(line: String, stopNo: String) async throws -> [LineSchedule.DepartureEntry] {
+        let url = Self.hibritURL(fnc: "DuraktanGecisSaatleri", params: ["HAT": line, "DURAK": stopNo])
+        let rows: [GecisRow] = try await callAPI(url: url)
+        return rows.compactMap { $0.toDeparture() }
     }
 
     /// Fetch one line's full schedule (Hafta içi / Cumartesi / Pazar) plus the
@@ -307,7 +335,7 @@ actor EGOClient {
 
     // MARK: - HTTP
 
-    private func callAPI(url: URL) async throws -> [EGORow] {
+    private func callAPI<Row: Decodable>(url: URL) async throws -> [Row] {
         var req = URLRequest(url: url)
         req.httpMethod = "GET"
         req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
@@ -320,7 +348,7 @@ actor EGOClient {
         }
 
         do {
-            let envelope = try Self.decoder.decode(EGOEnvelope.self, from: data)
+            let envelope = try Self.decoder.decode(EGOEnvelope<Row>.self, from: data)
             if envelope.status.uppercased() == "FALSE" && (envelope.message ?? "").isEmpty == false {
                 throw EGOError.serverMessage(envelope.message ?? "")
             }
@@ -349,6 +377,13 @@ actor EGOClient {
         return comps.url!
     }
 
+    private static func hibritURL(fnc: String, params: [String: String]) -> URL {
+        var comps = URLComponents(url: hibritActionBase, resolvingAgainstBaseURL: false)!
+        comps.queryItems = [URLQueryItem(name: "FNC", value: fnc)]
+            + params.keys.sorted().map { URLQueryItem(name: $0, value: params[$0]) }
+        return comps.url!
+    }
+
     private static let decoder: JSONDecoder = {
         let d = JSONDecoder()
         // EGO mixes string/number types, so all our Codable fields are String? and we
@@ -364,35 +399,7 @@ actor EGOClient {
         return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
     }
 
-    // MARK: - HTML parsers (website fallback endpoints)
-
-    /// Parse `<option value="481"> (481 ) - UYANIŞ-...”</option>` rows out of
-    /// the `/AjaxData/HatListesi` payload. The first option is always
-    /// `value="0"` ("Hat seçiniz") which we drop.
-    static func parseHatListesi(html: String) -> [Line] {
-        // Lightweight regex parse — SwiftSoup would be overkill here.
-        let pattern = #"<option\s+value="([^"]+)"\s*>\s*([^<]+?)\s*</option>"#
-        guard let re = try? NSRegularExpression(pattern: pattern, options: []) else { return [] }
-        var seen = Set<String>()
-        var out: [Line] = []
-        let ns = html as NSString
-        let range = NSRange(location: 0, length: ns.length)
-        re.enumerateMatches(in: html, options: [], range: range) { match, _, _ in
-            guard let m = match, m.numberOfRanges == 3 else { return }
-            let code = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
-            let text = decodeHtmlEntities(ns.substring(with: m.range(at: 2)))
-            guard code != "0", !code.isEmpty, seen.insert(code).inserted else { return }
-            // EGO option text shape: " (481 ) - UYANIŞ-ASFALT-15 TEMMUZ KIZILAY …"
-            // We strip the leading "(code) - " prefix when present.
-            let prefix = #"^\s*\(\s*\#(NSRegularExpression.escapedPattern(for: code))\s*\)\s*-\s*"#
-            let cleaned = text.replacingOccurrences(
-                of: prefix, with: "", options: .regularExpression
-            ).trimmingCharacters(in: .whitespaces)
-            let isOzel = cleaned.uppercased().contains("ÖHO")
-            out.append(Line(code: code, displayName: cleaned, isOzel: isOzel))
-        }
-        return out
-    }
+    // MARK: - HTML parsers (website schedule page)
 
     /// Pull schedule + metadata + ordered stops out of `/HareketSaatleri` HTML.
     ///
@@ -639,9 +646,9 @@ actor EGOClient {
 
 // MARK: - Wire format
 
-/// Envelope returned by every `service.asp?FNC=...` call.
-private struct EGOEnvelope: Decodable {
-    let table: [EGORow]?
+/// Envelope returned by every `service.asp` / `hibrit/*.asp` call.
+private struct EGOEnvelope<Row: Decodable>: Decodable {
+    let table: [Row]?
     let message: String?
     let status: String
 
@@ -649,9 +656,69 @@ private struct EGOEnvelope: Decodable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.table = try? c.decode([EGORow].self, forKey: .table)
+        self.table = try? c.decode([Row].self, forKey: .table)
         self.message = try? c.decode(String.self, forKey: .message)
         self.status = (try? c.decode(String.self, forKey: .status)) ?? "TRUE"
+    }
+}
+
+/// One row of `hibrit/action.asp?FNC=HatAra`:
+/// `{ "kod": "481", "ad": "UYANIŞ-…", "tur": "EGO, OTOBÜS" }`.
+/// `tur` is `"<operator>, <mode>"`; operators seen: EGO / ÖHO / ÖTA, modes:
+/// OTOBÜS / METRO / ANKARAY / BANLİYO.
+private struct HatRow: Decodable {
+    let kod: String?
+    let ad: String?
+    let tur: String?
+
+    /// Bus lines only; `nil` for rail rows and malformed entries.
+    func toLine() -> Line? {
+        guard let code = kod?.trimmingCharacters(in: .whitespaces), !code.isEmpty,
+              let tur, tur.contains("OTOBÜS")
+        else { return nil }
+        let name = ad?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return Line(code: code, displayName: name, isOzel: tur.hasPrefix("ÖHO"))
+    }
+}
+
+/// One row of `FNC=Duraklar` / `FNC=YakinDuraklar`. `msf` (distance in metres)
+/// and `hatlar` ("220-7, 297-7, …") only come back from `YakinDuraklar`.
+private struct DurakRow: Decodable {
+    let kod: String?
+    let ad: String?
+    let konum: String?
+    let msf: String?
+    let hatlar: String?
+
+    /// `nil` for rail stations (`kod` like "M1"), which the bus endpoints
+    /// can't serve, and for malformed rows.
+    func toStop() -> StopSearchResult? {
+        guard let code = kod.nonEmpty, code.allSatisfy(\.isNumber), let name = ad.nonEmpty else {
+            return nil
+        }
+        return StopSearchResult(
+            stopNo: code,
+            name: name,
+            address: konum.nonEmpty,
+            distanceMeters: msf.nonEmpty.flatMap { Int($0) },
+            lines: hatlar.nonEmpty?
+                .split(separator: ",")
+                .compactMap { String($0).nonEmpty } ?? []
+        )
+    }
+}
+
+/// One row of `FNC=DuraktanGecisSaatleri`: `{ "tur": "HAFTA İÇİ", "saat": "06", "dakika": "40", "detay": "" }`.
+private struct GecisRow: Decodable {
+    let saat: String?
+    let dakika: String?
+    let detay: String?
+
+    func toDeparture() -> LineSchedule.DepartureEntry? {
+        guard let h = saat.nonEmpty.flatMap({ Int($0) }),
+              let m = dakika.nonEmpty.flatMap({ Int($0) })
+        else { return nil }
+        return LineSchedule.DepartureEntry(time: String(format: "%02d:%02d", h, m), note: detay.nonEmpty)
     }
 }
 

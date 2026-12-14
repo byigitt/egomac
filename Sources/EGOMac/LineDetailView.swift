@@ -8,8 +8,10 @@ import AppKit
 /// - **Duraklar** — the route's ordered stop list, reconstructed from
 ///   `RouteIndex` over time. Each row shows seq + stop name + (when we have
 ///   it) a `Tahmini HH:MM` predicted pass time.
-/// - **Saatler** — the schedule scraped from `/HareketSaatleri`, three
-///   columns (Hafta içi / Cumartesi / Pazar). Today's column highlighted.
+/// - **Saatler** — today's pass times at the user's active stop
+///   (`DuraktanGecisSaatleri`), then the schedule scraped from
+///   `/HareketSaatleri`, three columns (Hafta içi / Cumartesi / Pazar).
+///   Today's column highlighted.
 /// - **Harita** — opens the `LineMapView` in a separate `NSPanel` window.
 ///
 /// All four tabs are lazy: data is fetched on first appear (`task(id:)`).
@@ -325,9 +327,12 @@ private struct ScheduleTab: View {
     let line: Line
 
     @State private var loading = false
+    /// Today's pass times at the active stop; empty when the line doesn't serve it.
+    @State private var passTimes: [LineSchedule.DepartureEntry] = []
 
     private var schedule: LineSchedule? { viewModel.schedules[line.code] }
     private var error: String? { viewModel.scheduleErrors[line.code] }
+    private var passStop: StopProfile? { viewModel.activeStop }
 
     var body: some View {
         Group {
@@ -336,7 +341,7 @@ private struct ScheduleTab: View {
             } else if let err = error, schedule == nil {
                 EmptyHint(text: "Hata: \(err)")
             } else if let s = schedule {
-                ScheduleContent(schedule: s)
+                ScheduleContent(schedule: s, passTimes: passTimes, passStopName: passStop?.displayName)
             } else {
                 EmptyHint(text: "Hareket saatleri yok.")
             }
@@ -345,23 +350,67 @@ private struct ScheduleTab: View {
             loading = true
             await viewModel.loadSchedule(line: line.code)
             loading = false
+            if let stop = passStop {
+                passTimes = (try? await EGOClient().fetchStopPassTimes(line: line.code, stopNo: stop.stopNo)) ?? []
+            }
         }
     }
 }
 
 private struct ScheduleContent: View {
     let schedule: LineSchedule
+    let passTimes: [LineSchedule.DepartureEntry]
+    let passStopName: String?
     private var today: LineSchedule.Day { .current }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
+                if let name = passStopName, !passTimes.isEmpty {
+                    passTimesBlock(stopName: name)
+                    Divider().opacity(0.3)
+                }
                 metaBlock
                 Divider().opacity(0.3)
                 threeColumns
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
+        }
+    }
+
+    /// Official pass times at the user's stop. Earlier ones are dimmed and
+    /// the next one is highlighted.
+    private func passTimesBlock(stopName: String) -> some View {
+        let now = Date().hhmm
+        let next = passTimes.firstIndex { $0.time >= now } ?? passTimes.count
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                Text("\(stopName) durağından geçiş")
+                    .font(.system(size: 10, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("BUGÜN")
+                    .font(.system(size: 7, weight: .bold))
+                    .tracking(0.4)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(EGOTheme.red)
+            }
+            FlowLayout(spacing: 6, lineSpacing: 3) {
+                ForEach(Array(passTimes.enumerated()), id: \.offset) { index, entry in
+                    Text(entry.time)
+                        .font(.system(size: 10, weight: index == next ? .bold : .regular, design: .monospaced))
+                        .foregroundStyle(
+                            index == next ? Color.white
+                                : index < next ? Color.secondary.opacity(0.6) : Color.primary
+                        )
+                        .padding(.horizontal, 3)
+                        .background(index == next ? EGOTheme.red : Color.clear)
+                        .help(entry.note ?? "")
+                }
+            }
         }
     }
 

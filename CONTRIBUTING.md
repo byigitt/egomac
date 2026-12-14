@@ -18,10 +18,10 @@ Requirements: macOS 14+, Swift 5.9+ (Xcode 15.3 or Command Line Tools).
 
 | Path | What |
 | --- | --- |
-| `Package.swift` | SwiftPM manifest. Single executable target `EGOMac`, depends on SwiftSoup. |
+| `Package.swift` | SwiftPM manifest. Single executable target `EGOMac`, no dependencies. |
 | `Sources/EGOMac/App.swift` | `NSApplication` + `NSStatusItem` + `NSPopover` setup. |
 | `Sources/EGOMac/Models.swift` | `Bus`, `Line`, `LineStop`, `LineSchedule`, `RouteSamplePoint`, `StopProfile`, `EGOConfig` (v1→v2→v3 JSON migration). |
-| `Sources/EGOMac/EGOClient.swift` | `actor` JSON client for `mblSrv14/service.asp` + HTML scrapers for `HatListesi` / `HareketSaatleri`. 24h disk cache for the line catalog. |
+| `Sources/EGOMac/EGOClient.swift` | `actor` JSON client for `mblSrv14/service.asp` + `hibrit/action.asp` (line catalog), HTML scraper for `HareketSaatleri`. 24h disk cache for the line catalog. |
 | `Sources/EGOMac/BusViewModel.swift` | `@MainActor` state container; polling, dedup, alerts, ad-hoc lookup, line catalog & schedule cache. |
 | `Sources/EGOMac/RouteIndex.swift` | `actor` that records `(seq → stopNo)` from every `fetchLineBuses` call and persists per-line samples under `~/.ego-mac/route-cache/<line>.json`. |
 | `Sources/EGOMac/PassTimePredictor.swift` | Tahmini geçiş saati. Live anchor → observed segment average → schedule heuristic, in priority order. |
@@ -32,7 +32,9 @@ Requirements: macOS 14+, Swift 5.9+ (Xcode 15.3 or Command Line Tools).
 | `Sources/EGOMac/LineMapView.swift` | SwiftUI `MapKit` view: numbered stops + polyline + heading-rotated bus markers. 20 s polling. |
 | `Sources/EGOMac/MapWindowController.swift` | `NSPanel` host for `LineMapView`. Frame persistence in `UserDefaults`. |
 | `Sources/EGOMac/SettingsView.swift` | Stops list (crash-safe id-binding), search, threshold, quiet hours, notification toggle. |
-| `Sources/EGOMac/SearchIndex.swift` | Stops + lines search engine; OSM blob loader, EGO `HatListesiOtobus` fetch, Turkish fold. |
+| `Sources/EGOMac/SearchIndex.swift` | Stops + lines search engine; OSM blob loader, server stop search merge, line catalog via `EGOClient.fetchAllLines`, Turkish fold. |
+| `Sources/EGOMac/LocationProvider.swift` | One-shot CoreLocation fix with permission prompt (needs the `NSLocation*UsageDescription` keys from `build.sh`). |
+| `Sources/EGOMac/NearbyStopsView.swift` | "Yakınımdaki duraklar" list on the search screen. |
 | `Sources/EGOMac/StopsBlob.swift` | Auto-generated. Embedded gzip+base64 OSM stop snapshot — avoids macOS Desktop TCC prompts. |
 | `Sources/EGOMac/Notifier.swift` | UN + osascript fallback + `NSAlert` last-resort + DebugLog. |
 | `Sources/EGOMac/Config.swift` | `~/.ego-mac/config.json` IO; auto-upgrades legacy schemas. |
@@ -48,7 +50,7 @@ Requirements: macOS 14+, Swift 5.9+ (Xcode 15.3 or Command Line Tools).
 
 - Swift 6 strict concurrency (`@MainActor` on UI types, `actor` for the HTTP client). Don't sprinkle `@unchecked Sendable`.
 - Two-space indent, 110-col soft wrap.
-- Keep dependencies tiny — only SwiftSoup right now. Bundle parsing > network for fixed data.
+- Keep dependencies tiny — none right now. Bundle parsing > network for fixed data.
 - All UI text in Turkish (the user-facing language).
 - No emojis in user-visible strings outside of UI affordances. SF Symbols for iconography.
 
@@ -60,14 +62,18 @@ Full catalog: [`docs/api-discovery.md`](docs/api-discovery.md). Quick reference:
 | --- | --- | --- |
 | `egocptsrvand.ego.gov.tr/mblSrv14/service.asp?FNC=Otobusler&DURAK=N` | GET | Live + scheduled rows for a stop (JSON). |
 | `egocptsrvand.ego.gov.tr/mblSrv14/service.asp?FNC=Otobus&HAT=X&DURAK=N` | GET | Every live bus on a line, ETA-sorted. |
-| `www.ego.gov.tr/AjaxData/HatListesi` | POST | Full bus line catalog (`<option>` elements). |
+| `egocptsrvand.ego.gov.tr/hibrit/action.asp?FNC=HatAra&QUERY=` | GET | Full line catalog (JSON; empty query = every line). |
+| `egocptsrvand.ego.gov.tr/hibrit/action.asp?FNC=Duraklar&QUERY=q` | GET | Server-side stop search (max 30). |
+| `egocptsrvand.ego.gov.tr/hibrit/action.asp?FNC=YakinDuraklar&LAT=&LNG=&MSF=500` | GET | Stops around a coordinate, with distance + lines. |
+| `egocptsrvand.ego.gov.tr/hibrit/action.asp?FNC=DuraktanGecisSaatleri&HAT=X&DURAK=N` | GET | Today's pass times of a line at a stop. |
 | `www.ego.gov.tr/HareketSaatleri` | POST `hat_no1=X` | Schedule + line metadata page (~80 KB HTML). |
 
-**Dead** endpoints (Android APK references them but the live server returns `200 OK + Content-Length: 0`):
-- `egocptsrvand.ego.gov.tr/hibrit/action.asp?FNC=Duraklar|HatAra|DuraktanGecenHatlar|...`
-- `egocptsrvand.ego.gov.tr/hibrit/act.asp?FNC=Hat|HatBilgileri|...`
+**Dead** endpoints:
+- `www.ego.gov.tr/AjaxData/HatListesi*` (404 since Dec 2026).
 - `egocptsrvand.ego.gov.tr/hibrit/connect/iosConn.asp` (POST returns 411 Length Required)
 - Old IP `88.255.141.66/mblSrv*/service.asp` (504 Gateway Timeout, server gone).
+
+Most other `hibrit/action.asp` / `hibrit/act.asp` / `hibrit/srv.asp` handlers came back in Dec 2026 — see `docs/api-discovery.md`.
 
 `scripts/probe-ego.sh` confirms the live ones still work AND warns when a dead one starts returning data again. Re-run it after every EGO app update.
 

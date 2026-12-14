@@ -42,30 +42,30 @@ curl -ks "https://egocptsrvand.ego.gov.tr/mblSrv14/service.asp?FNC=Otobus&VER=3.
      -A "EGO Cepte/8 CFNetwork/1568.300.101 Darwin/24.0.0"
 ```
 
-### 3. `https://www.ego.gov.tr/AjaxData/HatListesi` — POST
+### 3. `hibrit/action.asp?FNC=HatAra&QUERY={text}` — line catalog
 
-Returns the complete bus-line list as a single `<option>` blob (~55 KB).
-`hat_no` is optional and filters; omit it to get every line.
+Live again since Dec 2026 (see "Revived `hibrit` endpoints" below). An empty
+`QUERY` returns every line (~670 rows, ~110 KB); a non-empty one filters by
+line code.
 
 ```bash
-curl -ks -X POST "https://www.ego.gov.tr/AjaxData/HatListesi" \
-     -H "Content-Type: application/x-www-form-urlencoded" \
-     -H "X-Requested-With: XMLHttpRequest" \
-     -H "Referer: https://www.ego.gov.tr/hareketsaatleri" \
-     --data "hat_no=481"
+curl -ks "https://egocptsrvand.ego.gov.tr/hibrit/action.asp?FNC=HatAra&QUERY=" \
+     -A "EGO Cepte/8 CFNetwork/1568.300.101 Darwin/24.0.0"
 ```
 
-Each option looks like:
+Row shape:
 
+```json
+{"id":"427","tur":"EGO, OTOBÜS","kod":"481","ad":"UYANIŞ-ASFALT-15 TEMMUZ KIZILAY …","sure":"170","mesafe":"43","detay":"Süresi 170 dk, Hat Uzunluğu 43 km"}
 ```
-<option value="481"> (481 ) - UYANIŞ-ASFALT-15 TEMMUZ KIZILAY MİLLİ İRADE MEYDANI-BALGAT-CEYHUN A.K.CAD</option>
-```
 
-Companion endpoints (same payload pattern, different mode):
+`tur` is `"<operator>, <mode>"`. Seen Dec 2026: `EGO, OTOBÜS` (607),
+`ÖTA, OTOBÜS` (37), `ÖHO, OTOBÜS` (16), `METRO, METRO` (4),
+`ANKARAY, ANKARAY` (2), `BANLİYO, BANLİYO` (2). EGO Mac keeps `OTOBÜS` rows only.
 
-- `/AjaxData/HatListesiOtobus` — bus only
-- `/AjaxData/HatListesiMetro` — metro only
-- `/AjaxData/HatListesiAnkaray` — ankaray only
+This replaced `POST www.ego.gov.tr/AjaxData/HatListesi` (and its
+`HatListesiOtobus` / `HatListesiMetro` / `HatListesiAnkaray` siblings), which
+returned an `<option>` blob until it started answering `404` in Dec 2026.
 
 ### 4. `https://www.ego.gov.tr/HareketSaatleri` — POST `hat_no1={lineCode}`
 
@@ -89,11 +89,37 @@ the three-column header literally `<th>Hafta içi</th><th>Cumartesi</th><th>Paza
 Already shipped: 2 943 stops with `stopNo`, `name`, `lat`, `lng`. Powers
 `SearchIndex.swift`. No network needed.
 
+## ♻️ Revived `hibrit` endpoints (Dec 2026)
+
+Long dead (see below), these started answering with the standard
+`{ table, message, status }` JSON envelope in Dec 2026. Used by the app:
+`HatAra` (line catalog), `Duraklar` (server stop search, merged with the
+embedded blob), `YakinDuraklar` (nearby stops via CoreLocation) and
+`DuraktanGecisSaatleri` (pass times at the active stop, line detail ›
+Saatler).
+
+| Call | Returns |
+|---|---|
+| `action.asp?FNC=HatAra&QUERY=` | Every line — see endpoint 3. |
+| `action.asp?FNC=Duraklar&QUERY=kizilay` | Server-side stop search, max 30 rows: `id, kod (stopNo), ad, konum, lat, lng, detay`. Accepts names with or without Turkish letters, and stop numbers. |
+| `action.asp?FNC=YakinDuraklar&LAT={lat}&LNG={lng}&MSF={metres}` | Stops around a point, nearest first: `kod, ad, konum, lat, lng, msf (m), detay, hatlar ("220-7, 297-7, …")`. `MSF` defaults to 500; ~70 rows at 500 m in Kızılay. Rail stations come back with `kod` like `M1`. Other coordinate names (`ENLEM/BOYLAM`, `X/Y`, `LON`, `KONUM`) return 0 rows. |
+| `action.asp?FNC=DuraktanGecisSaatleri&HAT={line}&DURAK={stopNo}` | Scheduled pass times of a line at one stop: `tur (HAFTA İÇİ …), saat ("06"), dakika ("40"), detay`. Only the current day type is returned (`GUN` / `TIP` / `TARIH` are ignored). Without `DURAK` (or with `KOD`) the body is empty. Empty table if the line doesn't serve the stop. |
+| `action.asp?FNC=Durak&KOD={stopNo}` | One stop, same shape as `Duraklar`. |
+| `action.asp?FNC=DuraktanGecenHatlar&KOD={stopNo}` | Lines serving a stop: `tur, kod, ad, sure, mesafe, detay`. |
+| `action.asp?FNC=DuraklardanGecisSaatleri&HAT={line}` | Ordered stops of a line with per-stop pass times: `sira, kod, ad, tur (HAFTA İÇİ …), saat` (space-separated `HH:MM`). |
+| `act.asp?FNC=Hat&KOD={line}` | One line, same shape as `HatAra`. |
+| `act.asp?FNC=Hatlar&QUERY=` | Same as `HatAra&QUERY=`; non-empty queries return 0 rows. |
+| `act.asp?FNC=HatBilgileri&YOL=TRUE&KOD={line}` | One line + `aciklama` text (no route geometry despite `YOL=TRUE`). |
+| `srv.asp?LAN=tr&FNC=Otobusler&DURAK={stopNo}` | Same payload as `mblSrv14/service.asp?FNC=Otobusler`. |
+
 ## ❌ Endpoints found in the APK but **dead** on the live server
 
 The Android APK (`lib/x86_64/libapp.so`, Flutter compiled Dart) references
-these paths, but every one returns `200 OK` with `Content-Length: 0` against
-`egocptsrvand.ego.gov.tr` (and `410 Gone` against `m.ego.gov.tr`):
+these paths. Until Dec 2026 every one returned `200 OK` with
+`Content-Length: 0` against `egocptsrvand.ego.gov.tr` (and `410 Gone` against
+`m.ego.gov.tr`). The ones listed in the previous section are live again
+(`DuraktanGecisSaatleri` needs the `DURAK` parameter the APK list omits); the
+rest of this list is historical:
 
 ```
 /hibrit/action.asp?FNC=AnkaraKartBakiye&KART=
@@ -133,10 +159,12 @@ These are documented for future reference. Until we crack them, the live app
 gets:
 
 - ✅ Stop search → embedded blob
-- ❌ Stop search via server (would let us discover stops added after release)
-- ✅ Line list, line metadata, line schedules → website endpoints
-- ❌ Ordered list of stops on a line, with names and coords (the website only
-  lists schedule times, not the stop sequence)
+- ✅ Stop search via server → `hibrit` `Duraklar`, merged with the embedded blob
+- ✅ Nearby stops → `hibrit` `YakinDuraklar` + CoreLocation (packaged `.app` only)
+- ✅ Pass times at a stop → `hibrit` `DuraktanGecisSaatleri` (today only)
+- ✅ Line list → `hibrit` `HatAra`; line metadata, line schedules → website `HareketSaatleri`
+- ✅ Ordered stops on a line → `HareketSaatleri` stop table (`LineSchedule.routeStops`);
+  `hibrit` `DuraklardanGecisSaatleri` is a JSON alternative (names, no coords)
 
 ## Workaround for "ordered stops on a line"
 

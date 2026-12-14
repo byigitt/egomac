@@ -385,6 +385,7 @@ private struct StopCard: View {
     let onDelete: () -> Void
 
     @State private var stopQuery: String = ""
+    @State private var stopResults: [StopSearchResult] = []
     @FocusState private var stopQueryFocused: Bool
     @State private var lineQuery: String = ""
     @FocusState private var lineQueryFocused: Bool
@@ -516,9 +517,19 @@ private struct StopCard: View {
                         lineWidth: 1
                     )
             )
+            .task(id: stopQuery) {
+                // Local hits immediately, server hits after a short debounce;
+                // a new keystroke cancels this task.
+                stopResults = index.searchStops(stopQuery, limit: 6)
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled else { return }
+                let merged = await index.searchStopsIncludingServer(stopQuery, limit: 6)
+                guard !Task.isCancelled else { return }
+                stopResults = merged
+            }
 
             if !stopQuery.isEmpty {
-                let results = index.searchStops(stopQuery, limit: 6)
+                let results = stopResults
                 if results.isEmpty {
                     SearchEmptyResult(
                         message: "sonuç yok — manuel girmek için 5 haneli numarayı yaz, sonra Enter",

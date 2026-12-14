@@ -122,12 +122,11 @@ struct Bus: Identifiable, Hashable {
 
 // MARK: - Line / route metadata
 
-/// One bus line as listed by `/AjaxData/HatListesi`. We carry the raw EGO
-/// option text plus parsed `code` ("481", "263-7") and `displayName`.
+/// One bus line as listed by `hibrit/action.asp?FNC=HatAra`.
 struct Line: Codable, Hashable, Identifiable {
     let code: String              // "481", "263-7", "481-6"
     let displayName: String       // "UYANIŞ-ASFALT-15 TEMMUZ KIZILAY …"
-    let isOzel: Bool              // ÖHO heuristic on displayName
+    let isOzel: Bool              // ÖHO operator (from `tur`)
 
     var id: String { code }
 

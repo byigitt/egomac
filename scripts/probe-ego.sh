@@ -6,7 +6,7 @@
 #   bash scripts/probe-ego.sh                # default stop=10940, line=481
 #   STOP=11524 LINE=523-6 bash scripts/probe-ego.sh
 #
-# Exits non-zero if any of the four required endpoints stops returning data,
+# Exits non-zero if any of the required endpoints stops returning data,
 # so it can be wired into CI / a release-day check.
 #
 # To re-discover new endpoints from a fresh APK, re-run the discovery flow in
@@ -25,6 +25,7 @@ fail=0
 ok()   { printf "  \033[32m✓\033[0m %s\n" "$*"; }
 bad()  { printf "  \033[31m✗\033[0m %s\n" "$*"; fail=$((fail+1)); }
 note() { printf "  \033[2m· %s\033[0m\n" "$*"; }
+warn() { printf "  \033[33m!\033[0m %s\n" "$*"; }
 
 probe_json() {
     local label="$1" url="$2" min_size="$3"
@@ -72,34 +73,34 @@ probe_json "FNC=Otobusler&DURAK=$STOP" \
 probe_json "FNC=Otobus&HAT=$LINE&DURAK=$STOP" \
     "https://${HOST_API}/mblSrv14/service.asp?FNC=Otobus&VER=3.1.0&LAN=tr&HAT=${LINE}&DURAK=${STOP}" 50
 
-probe_html_post "AjaxData/HatListesi (full)" \
-    "https://${HOST_WEB}/AjaxData/HatListesi" \
-    "" 1000 "<option"
+probe_json "hibrit FNC=HatAra&QUERY= (line catalog)" \
+    "https://${HOST_API}/hibrit/action.asp?FNC=HatAra&QUERY=" 10000
+
+probe_json "hibrit FNC=Duraklar&QUERY=kizilay (stop search)" \
+    "https://${HOST_API}/hibrit/action.asp?FNC=Duraklar&QUERY=kizilay" 500
+
+# Kızılay square — always has stops within 500 m.
+probe_json "hibrit FNC=YakinDuraklar (nearby stops)" \
+    "https://${HOST_API}/hibrit/action.asp?FNC=YakinDuraklar&MSF=500&LAT=39.920769&LNG=32.854137" 500
+
+probe_json "hibrit FNC=DuraktanGecisSaatleri&HAT=$LINE&DURAK=$STOP" \
+    "https://${HOST_API}/hibrit/action.asp?FNC=DuraktanGecisSaatleri&HAT=${LINE}&DURAK=${STOP}" 200
 
 probe_html_post "HareketSaatleri hat=$LINE" \
     "https://${HOST_WEB}/HareketSaatleri" \
     "hat_no1=${LINE}" 5000 "Saat Tablosu"
 
-# These are documented as DEAD in docs/api-discovery.md. Confirm they stay dead;
-# if any starts returning a body, the discovery doc needs updating.
+# Documented as DEAD in docs/api-discovery.md. Warn-only: if it comes back,
+# the discovery doc needs updating.
 echo ""
-echo "=== Dead endpoints (expected to stay 0b — drift watcher) ==="
-for spec in \
-    "FNC=Duraklar&QUERY=kizilay" \
-    "FNC=DuraktanGecenHatlar&KOD=${STOP}" \
-    "FNC=DuraklardanGecisSaatleri&HAT=${LINE}" \
-    "FNC=HatAra&QUERY=${LINE}"; do
-    out=$(mktemp)
-    code=$(curl -ks --max-time 5 -A "$UA_IOS" -o "$out" -w "%{http_code}" \
-        "https://${HOST_API}/hibrit/action.asp?${spec}&LAN=tr&VER=4.0.7")
-    sz=$(wc -c < "$out" | tr -d ' ')
-    if (( sz > 50 )); then
-        ok "DRIFT! /hibrit/action.asp?${spec} now returns ${sz}b — investigate"
-    else
-        note "still dead: ${spec} (${code}, ${sz}b)"
-    fi
-    rm -f "$out"
-done
+echo "=== Dead endpoints (drift watcher) ==="
+code=$(curl -ks --max-time 5 -A "$UA_WEB" -X POST --data "" -o /dev/null -w "%{http_code}" \
+    "https://${HOST_WEB}/AjaxData/HatListesi")
+if [[ "$code" == "200" ]]; then
+    warn "DRIFT! www /AjaxData/HatListesi is back (HTTP 200) — investigate"
+else
+    note "still dead: www /AjaxData/HatListesi (${code})"
+fi
 
 echo ""
 if (( fail > 0 )); then

@@ -1,7 +1,8 @@
 import SwiftUI
 import AppKit
 
-/// Cross-search across both stops (embedded blob) and lines (HatListesi).
+/// Cross-search across stops (embedded blob + EGO server search) and lines.
+/// With an empty query it offers the location-based nearby-stops list.
 /// Single text field; results are split into two sections so the user can
 /// jump straight into either a `LineDetailView` or a `StopDetailView`.
 ///
@@ -18,6 +19,7 @@ struct SearchView: View {
     @State private var stopHits: [StopSearchResult] = []
     @State private var lineHits: [LineSearchResult] = []
     @State private var queryDebounce: Task<Void, Never>?
+    @State private var searchingServer = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -27,9 +29,9 @@ struct SearchView: View {
                 searchField
 
                 if query.trimmingCharacters(in: .whitespaces).isEmpty {
-                    EmptyHint(text: "Hat numarası, hat adı veya durak ismi yazın")
+                    NearbyStopsView(onOpenStop: onOpenStop)
                 } else if stopHits.isEmpty && lineHits.isEmpty {
-                    EmptyHint(text: "Sonuç yok")
+                    EmptyHint(text: searchingServer ? "Aranıyor…" : "Sonuç yok")
                 } else {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
@@ -132,9 +134,16 @@ struct SearchView: View {
             stopHits = []; lineHits = []
             return
         }
-        // Both indices are local (line list is fetched lazily by SearchIndex).
+        // Local results first so typing stays instant; server stop hits merge in after.
         stopHits = SearchIndex.shared.searchStops(q, limit: 8)
         lineHits = SearchIndex.shared.searchLines(q, limit: 8)
+
+        searchingServer = true
+        let merged = await SearchIndex.shared.searchStopsIncludingServer(q, limit: 8)
+        // A newer keystroke owns the results (and the spinner) now.
+        guard !Task.isCancelled else { return }
+        searchingServer = false
+        stopHits = merged
     }
 
     /// Resolve a `LineSearchResult` to the richer `Line` model and push.
@@ -186,7 +195,7 @@ private struct LineHitRow: View {
     }
 }
 
-private struct StopHitRow: View {
+struct StopHitRow: View {
     let hit: StopSearchResult
     let action: () -> Void
     @State private var hovered = false
@@ -202,9 +211,16 @@ private struct StopHitRow: View {
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(2)
-                    Text("durak no: \(hit.stopNo)")
+                    Text(meta)
                         .font(.system(size: 9.5, design: .monospaced))
                         .foregroundStyle(.secondary)
+                    if let detail {
+                        Text(detail)
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                 }
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right")
@@ -218,6 +234,16 @@ private struct StopHitRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
+    }
+
+    private var meta: String {
+        guard let distance = hit.distanceMeters else { return "durak no: \(hit.stopNo)" }
+        return "\(distance) m · durak no: \(hit.stopNo)"
+    }
+
+    /// Lines serving the stop (nearby search) or its street address (server search).
+    private var detail: String? {
+        hit.lines.isEmpty ? hit.address : hit.lines.joined(separator: ", ")
     }
 }
 

@@ -80,7 +80,7 @@ Tüm ayarlar uygulama içinden — **⚙ ikonuna tıkla**. Diskte: `~/.ego-mac/c
 Sources/EGOMac/
 ├── App.swift                NSStatusItem + NSPopover entry
 ├── Models.swift             Bus / Line / LineStop / LineSchedule / RouteSamplePoint / EGOConfig
-├── EGOClient.swift          mblSrv14 JSON client + HareketSaatleri/HatListesi HTML scrapers
+├── EGOClient.swift          mblSrv14 + hibrit JSON client, HareketSaatleri HTML scraper
 ├── BusViewModel.swift       @MainActor; polling, dedup, alerts, ad-hoc lookup, schedule cache
 ├── RouteIndex.swift         Sample-based ordered stop list per line, persisted on disk
 ├── PassTimePredictor.swift  Heuristic ETA predictor (live anchor + schedule + observed segments)
@@ -112,13 +112,16 @@ Detaylı geliştirici notları için → [`CONTRIBUTING.md`](CONTRIBUTING.md).
 | --- | --- |
 | `GET egocptsrvand.ego.gov.tr/mblSrv14/service.asp?FNC=Otobusler&DURAK=N` | Bir durakta canlı + sonraki kalkışlar (JSON) |
 | `GET egocptsrvand.ego.gov.tr/mblSrv14/service.asp?FNC=Otobus&HAT=X&DURAK=N` | Bir hattaki tüm canlı otobüsler + ETA (JSON) |
-| `POST www.ego.gov.tr/AjaxData/HatListesi` | Hat katalogları — hat arama (HTML option) |
+| `GET egocptsrvand.ego.gov.tr/hibrit/action.asp?FNC=HatAra&QUERY=` | Hat kataloğu — hat arama (JSON, boş sorgu = tüm hatlar) |
+| `GET egocptsrvand.ego.gov.tr/hibrit/action.asp?FNC=Duraklar&QUERY=q` | Sunucudan durak arama (gömülü listeyle birleştirilir) |
+| `GET egocptsrvand.ego.gov.tr/hibrit/action.asp?FNC=YakinDuraklar&LAT=&LNG=&MSF=500` | Yakınımdaki duraklar (konum izniyle) |
+| `GET egocptsrvand.ego.gov.tr/hibrit/action.asp?FNC=DuraktanGecisSaatleri&HAT=X&DURAK=N` | Hattın aktif duraktan bugünkü geçiş saatleri |
 | `POST www.ego.gov.tr/HareketSaatleri` `hat_no1=X` | Hat saatleri + metadata (HTML, regex parse) |
 | Embedded OSM snapshot (2 943 durak) | Stop name/number search + harita marker isimleri |
 
 Detaylar: [`docs/api-discovery.md`](docs/api-discovery.md). Endpoint sağlık testi: `bash scripts/probe-ego.sh`.
 
-Mobil app'in pcap'inden bulunan endpoint host'u `egocptsrvand.ego.gov.tr` (iPhone'da `pymobiledevice3 pcap --process Runner` ile doğrulandı). Eski IP-bazlı endpoint (`88.255.141.66/mblSrv*/service.asp`) artık 504. APK'da bulunan `/hibrit/action.asp` ailesi 200+0b dönüyor (drift watcher: `probe-ego.sh`).
+Mobil app'in pcap'inden bulunan endpoint host'u `egocptsrvand.ego.gov.tr` (iPhone'da `pymobiledevice3 pcap --process Runner` ile doğrulandı). Eski IP-bazlı endpoint (`88.255.141.66/mblSrv*/service.asp`) artık 504. APK'da bulunan `/hibrit/action.asp` ailesi Aralık 2026'da tekrar açıldı; web sitesindeki `/AjaxData/HatListesi*` ise 404 (drift watcher: `probe-ego.sh`).
 
 ## Yeni özellikler
 

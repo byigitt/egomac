@@ -1,5 +1,4 @@
 import Foundation
-import SwiftSoup
 import Compression
 
 /// Search results for the settings UI.
@@ -7,6 +6,10 @@ struct StopSearchResult: Identifiable, Hashable {
     let id = UUID()
     let stopNo: String        // "12207"
     let name: String          // "Güvenpark"
+    /// Only set for results that came from the EGO server.
+    var address: String? = nil       // "Kızılay Mh.Atatürk Blv.Çankaya"
+    var distanceMeters: Int? = nil   // nearby search only
+    var lines: [String] = []         // nearby search only
 }
 
 struct LineSearchResult: Identifiable, Hashable {
@@ -17,7 +20,7 @@ struct LineSearchResult: Identifiable, Hashable {
 
 /// Runtime in-memory index of Ankara EGO bus stops + lines, with Turkish-locale
 /// fuzzy search. Stops come from a bundled JSON snapshot; lines come from
-/// EGO's `/AjaxData/HatListesiOtobus` endpoint (lazy-fetched on first query).
+/// `EGOClient.fetchAllLines` (lazy-fetched on first query, 24h cached).
 @MainActor
 final class SearchIndex: ObservableObject {
     static let shared = SearchIndex()
@@ -42,8 +45,10 @@ final class SearchIndex: ObservableObject {
 
     /// Memoized query results so re-typing the same string is instant.
     private var stopQueryCache: [String: [StopSearchResult]] = [:]
+    private var serverStopQueryCache: [String: [StopSearchResult]] = [:]
     private var lineQueryCache: [String: [LineSearchResult]] = [:]
     private var lineLoadTask: Task<Void, Never>?
+    private let client = EGOClient()
 
     private init() {
         loadStops()
@@ -178,7 +183,37 @@ final class SearchIndex: ObservableObject {
         return result
     }
 
-    // MARK: - Lines (EGO ajax)
+    /// Local hits (instant, offline) topped up with EGO's server-side search,
+    /// so stops added after the embedded snapshot are findable too. Server
+    /// rows replace local ones with the same stopNo (EGO names win, same as
+    /// `loadStopCatalog`). A server failure degrades to local-only.
+    func searchStopsIncludingServer(_ query: String, limit: Int = 12) async -> [StopSearchResult] {
+        let local = searchStops(query, limit: limit)
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return local }
+
+        let key = Self.normalize(q)
+        let server: [StopSearchResult]
+        if let cached = serverStopQueryCache[key] {
+            server = cached
+        } else {
+            do {
+                server = try await client.searchStops(query: q)
+                serverStopQueryCache[key] = server
+            } catch {
+                DebugLog.log("search: server stop search failed: \(error.localizedDescription)")
+                return local
+            }
+        }
+
+        let serverByStop = Dictionary(server.map { ($0.stopNo, $0) }, uniquingKeysWith: { first, _ in first })
+        var seen = Set<String>()
+        let merged = (local.map { serverByStop[$0.stopNo] ?? $0 } + server)
+            .filter { seen.insert($0.stopNo).inserted }
+        return Array(merged.prefix(limit))
+    }
+
+    // MARK: - Lines (EGO line catalog)
 
     /// Fetch the full line list (cached). Safe to call repeatedly.
     func ensureLinesLoaded() async {
@@ -191,12 +226,12 @@ final class SearchIndex: ObservableObject {
         let task = Task { @MainActor in
             defer { lineLoadTask = nil }
             do {
-                let html = try await Self.fetchLineListHTML()
-                self.lines = Self.parseLineOptions(html: html).map {
+                let catalog = try await client.fetchAllLines()
+                self.lines = catalog.map {
                     IndexedLine(
-                        result: $0,
-                        normalizedLineNo: Self.normalize($0.lineNo),
-                        normalizedRoute: Self.normalize($0.route)
+                        result: LineSearchResult(lineNo: $0.code, route: $0.displayName),
+                        normalizedLineNo: Self.normalize($0.code),
+                        normalizedRoute: Self.normalize($0.displayName)
                     )
                 }
                 self.linesLoaded = true
@@ -236,55 +271,6 @@ final class SearchIndex: ObservableObject {
         let result = Array(sorted)
         lineQueryCache[cacheKey] = result
         return result
-    }
-
-    // MARK: - EGO line-list endpoint
-
-    /// POST `/AjaxData/HatListesiOtobus` — returns ALL bus lines as `<option>` elements.
-    /// Server ignores any body parameters (we don't filter server-side).
-    ///
-    /// Example option:
-    ///   `<option value="481"> (481 ) - UYANIŞ-ASFALT-... -CEYHUN A.K.CAD</option>`
-    private static func fetchLineListHTML() async throws -> String {
-        let url = URL(string: "https://www.ego.gov.tr/AjaxData/HatListesiOtobus")!
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-        req.setValue("https://www.ego.gov.tr/tr/hareketsaatleri", forHTTPHeaderField: "Referer")
-        req.setValue("https://www.ego.gov.tr", forHTTPHeaderField: "Origin")
-        req.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
-        req.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
-        req.httpBody = "".data(using: .utf8)
-        let (data, _) = try await URLSession.shared.data(for: req)
-        guard let html = String(data: data, encoding: .utf8) else {
-            throw EGOError.invalidEncoding
-        }
-        return html
-    }
-
-    private static func parseLineOptions(html: String) -> [LineSearchResult] {
-        // The endpoint returns just `<option ...>` fragments — wrap in a parent.
-        let wrapped = "<select>\(html)</select>"
-        guard let doc = try? SwiftSoup.parse(wrapped) else { return [] }
-        let opts = (try? doc.select("option").array()) ?? []
-        var out: [LineSearchResult] = []
-        for opt in opts {
-            let value = (try? opt.attr("value")) ?? ""
-            // Skip placeholder rows like value="0".
-            guard !value.isEmpty, value != "0" else { continue }
-            let text = (try? opt.text()) ?? ""
-            // Format: " (481 ) - UYANIŞ-..."
-            // Strip the redundant "(NNN ) - " prefix to keep just the route.
-            let route = text
-                .replacingOccurrences(of: "( \(value) )", with: "")
-                .replacingOccurrences(of: "(\(value))", with: "")
-                .replacingOccurrences(of: "(\(value) )", with: "")
-                .trimmingCharacters(in: .whitespaces)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-                .trimmingCharacters(in: .whitespaces)
-            out.append(LineSearchResult(lineNo: value, route: route))
-        }
-        return out
     }
 
     // MARK: - Turkish-locale aware normalization
