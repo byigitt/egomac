@@ -208,7 +208,12 @@ struct TripDetailView: View {
                     step("figure.walk", "\(option.walkFromAlight) dk yürü", detail: "Varış ~\(time(option.arrival))")
                 }
             } footer: {
-                Text("Varış saatleri tarifeden tahmin edilir; ● canlı veri.")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Varış saatleri tarifeden tahmin edilir; ● canlı veri.")
+                    if option.boardEntrance != nil || option.alightEntrance != nil {
+                        Text("İstasyon çıkışları © OpenStreetMap katkıcıları")
+                    }
+                }
             }
         }
         .navigationTitle(option.legs.map(\.line).joined(separator: " › "))

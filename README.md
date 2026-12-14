@@ -62,7 +62,9 @@ Native SwiftUI, iOS 17+, dış bağımlılık yok. Uygulama ve widget aynı EGO 
 - **Duraklar**: kayıtlı duraklarda canlı ETA (20 sn'de bir yenilenir), sunucudan durak arama, ★ ile kaydet, sırala/sil
 - **Hat detayı**: hattaki otobüsler haritada ve listede (kaç durak kaldı, doluluk), durağından bugünkü geçiş saatleri
 - **Bildirim**: 🔔 → sıradaki otobüs için "2 / 5 / 10 dk kala haber ver" (yerel bildirim, uygulama açıkken her yenilemede yeniden ayarlanır)
-- **Yakınımda**: haritada çevredeki duraklar, dokununca o durağın canlı tablosu
+- **Favori hatlar**: hat ekranında ★, favoriler her durakta en üstte
+- **Git**: adres/yer yaz → bulunduğun yerden direkt ya da tek aktarmalı rotalar (otobüs + metro/Ankaray/Başkentray), canlı bekleme süresi, hangi istasyon çıkışından girip çıkacağın
+- **Yakınımda**: haritada çevredeki duraklar (kodlarıyla) ve/veya canlı otobüsler, yarıçap ve hat filtresi; dokununca o durağın canlı tablosu
 - **Widget**: ana ekran (küçük/orta) ve kilit ekranı; düzenle → durak numarası. Dokununca uygulamada o durak açılır
 
 ```bash
@@ -71,6 +73,8 @@ cd ios && xcodegen && open EGO.xcodeproj
 ```
 
 Ekran görüntüleri: `bash ios/screenshots.sh --device <iPhone adı>` (ya da `--sim "iPhone 17 Pro"`) ana ekranları gerçek EGO verisiyle gezip `ios/screenshots/`'a kaydeder. Kayıtlı duraklara dokunmaz.
+
+İstasyon verisi (`ios/App/Stations.json`): `bash ios/station-index.sh` — istasyon çevresindeki duraklar EGO'dan, istasyon girişleri OpenStreetMap'ten (© OpenStreetMap katkıcıları, ODbL).
 
 iPhone'a kurmak için ücretsiz Apple ID yeterli: Xcode › Settings › Accounts'a Apple ID'ni ekle, `ios/project.yml`'daki `DEVELOPMENT_TEAM`'i kendi team ID'nle ve bundle id'yi kendine göre (`com.byigitt.ego` → `com.<sen>.ego`) değiştirip `xcodegen`'i yeniden çalıştır. Xcode'da iOS platformu yüklü değilse üst bardaki **Get** ile indir. Telefonu kabloyla bağla, telefonda Ayarlar › Gizlilik ve Güvenlik › Geliştirici Modu'nu aç, Run'a bas. İlk açılışta Ayarlar › Genel › VPN ve Cihaz Yönetimi'nden geliştiriciye güven. Ücretsiz hesapla kurulan uygulama 7 gün sonra yeniden Run gerektirir.
 
