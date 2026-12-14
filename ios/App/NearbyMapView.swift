@@ -19,14 +19,31 @@ struct NearbyMapView: View {
         var id: String { bus.plate }
     }
 
+    /// Buses close enough on screen to share one pin.
+    private struct BusCluster: Identifiable {
+        let buses: [NearbyBus]
+        let coordinate: CLLocationCoordinate2D
+        var id: String { buses.map(\.id).sorted().joined(separator: ",") }
+
+        /// Largest distance of a member from the centre, in metres.
+        var spread: CLLocationDistance {
+            let centre = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+            return buses.compactMap(\.bus.coordinate)
+                .map { centre.distance(from: CLLocation(latitude: $0.latitude, longitude: $0.longitude)) }
+                .max() ?? 0
+        }
+    }
+
     private enum Sheet: Identifiable {
         case stop(StopInfo)
         case bus(NearbyBus)
+        case buses([NearbyBus])
 
         var id: String {
             switch self {
             case .stop(let stop): "stop:\(stop.number)"
             case .bus(let bus): "bus:\(bus.id)"
+            case .buses(let buses): "buses:" + buses.map(\.id).joined(separator: ",")
             }
         }
     }
@@ -61,6 +78,8 @@ struct NearbyMapView: View {
     @State private var radius = 500
     @State private var lineFilter: String?
     @State private var center: CLLocationCoordinate2D?
+    /// Visible map height in metres; sets how close buses must be to merge.
+    @State private var visibleMetres: CLLocationDistance = 1400
     @State private var tooFar = false
     @State private var stops: [StopInfo] = []
     @State private var buses: [NearbyBus] = []
@@ -114,13 +133,18 @@ struct NearbyMapView: View {
                     .annotationTitles(.hidden)
                 }
             }
-            ForEach(visibleBuses) { nearby in
-                if let coordinate = nearby.bus.coordinate {
-                    Annotation(nearby.bus.plate, coordinate: coordinate) {
-                        Button { sheet = .bus(nearby) } label: { BusPin(line: nearby.bus.line) }
+            ForEach(busClusters) { cluster in
+                Annotation(cluster.buses[0].bus.plate, coordinate: cluster.coordinate) {
+                    Button { open(cluster) } label: {
+                        if cluster.buses.count == 1 {
+                            BusPin(line: cluster.buses[0].bus.line)
+                        } else {
+                            // "3 otobüs", not "3", which would read as line 3.
+                            BusPin(line: "\(cluster.buses.count) otobüs")
+                        }
                     }
-                    .annotationTitles(.hidden)
                 }
+                .annotationTitles(.hidden)
             }
         }
         .mapControls {
@@ -130,6 +154,7 @@ struct NearbyMapView: View {
         .safeAreaInset(edge: .top) { controls }
         .onMapCameraChange(frequency: .onEnd) { context in
             center = context.region.center
+            visibleMetres = context.region.span.latitudeDelta * 111_000
             tooFar = Int(context.region.span.latitudeDelta * 111_000 / 2) > Self.maxVisibleRadius
         }
         .onChange(of: radius) { _, newRadius in zoom(to: newRadius) }
@@ -140,6 +165,7 @@ struct NearbyMapView: View {
                 switch sheet {
                 case .stop(let stop): StopDetailView(stop: stop).routes()
                 case .bus(let nearby): LineDetailView(line: nearby.bus.line, stop: nearby.stop).routes()
+                case .buses(let buses): BusListView(buses: buses.map { ($0.bus, $0.stop) }).routes()
                 }
             }
             .presentationDetents([.medium, .large])
@@ -226,6 +252,48 @@ struct NearbyMapView: View {
         case .stops: "\(visibleStops.count) durak"
         case .buses: "\(visibleBuses.count) otobüs"
         case .all: "\(visibleStops.count) durak · \(visibleBuses.count) otobüs"
+        }
+    }
+
+    // MARK: - Clustering
+
+    /// Greedy grouping: a bus joins the first cluster whose centre is within
+    /// ~40 pt on screen. Fine for the few dozen buses shown at once.
+    private var busClusters: [BusCluster] {
+        let threshold = visibleMetres / 20
+        var groups: [(centre: CLLocation, members: [NearbyBus])] = []
+        for bus in visibleBuses {
+            guard let coordinate = bus.bus.coordinate else { continue }
+            let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+            if let index = groups.firstIndex(where: { $0.centre.distance(from: location) <= threshold }) {
+                groups[index].members.append(bus)
+            } else {
+                groups.append((location, [bus]))
+            }
+        }
+        return groups.map { group in
+            let coordinates = group.members.compactMap(\.bus.coordinate)
+            let latitude = coordinates.map(\.latitude).reduce(0, +) / Double(coordinates.count)
+            let longitude = coordinates.map(\.longitude).reduce(0, +) / Double(coordinates.count)
+            return BusCluster(
+                buses: group.members.sorted { $0.bus.line.localizedStandardCompare($1.bus.line) == .orderedAscending },
+                coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+            )
+        }
+    }
+
+    /// One bus opens its line; a spread-out group zooms in; buses at the same
+    /// spot (bunched at a stop) are listed.
+    private func open(_ cluster: BusCluster) {
+        if cluster.buses.count == 1 {
+            sheet = .bus(cluster.buses[0])
+        } else if cluster.spread > 25 {
+            let span = max(cluster.spread * 4, 200)
+            withAnimation {
+                position = .region(MKCoordinateRegion(center: cluster.coordinate, latitudinalMeters: span, longitudinalMeters: span))
+            }
+        } else {
+            sheet = .buses(cluster.buses)
         }
     }
 

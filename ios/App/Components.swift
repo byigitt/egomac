@@ -48,7 +48,30 @@ struct StopPin: View {
     }
 }
 
-/// Map pin for a live bus: its line.
+/// Buses picked from a map cluster; each opens its line from the stop that reported it.
+struct BusListView: View {
+    let buses: [(bus: Bus, stop: StopInfo)]
+
+    var body: some View {
+        List(buses, id: \.bus.id) { item in
+            NavigationLink(value: Route.line(item.bus.line, item.stop)) {
+                HStack(spacing: 12) {
+                    LineBadge(line: item.bus.line)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.bus.plate).font(.body.monospaced())
+                        Text("\(item.stop.name) durağına \(ETA.text(item.bus.seconds))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .navigationTitle("\(buses.count) otobüs")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Map pin for a live bus: its line (or how many buses a cluster holds).
 struct BusPin: View {
     let line: String
 

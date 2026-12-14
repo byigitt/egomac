@@ -62,6 +62,45 @@ final class ScreenshotTests: XCTestCase {
         snap("8-git-detay")
     }
 
+    /// 🔔 on the soonest line at Kızılay: grants permission if asked, then expects the
+    /// banner. With the bus under 10 minutes away the notification fires within seconds.
+    func testArrivalAlert() {
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.tap()
+        search.typeText("kızılay")
+        let stop = app.staticTexts["KIZILAY"].firstMatch
+        XCTAssertTrue(stop.waitForExistence(timeout: 15))
+        stop.tap()
+        firstHittableRow().tap()
+        sleep(3)
+
+        app.buttons["Yaklaşınca haber ver"].firstMatch.tap()
+        let tenMinutes = app.buttons["10 dk kala haber ver"]
+        XCTAssertTrue(tenMinutes.waitForExistence(timeout: 5), "no bus on the road for this line")
+        tenMinutes.tap()
+
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let permission = springboard.alerts.firstMatch
+        if permission.waitForExistence(timeout: 3) {
+            snap("n0-izin")
+            permission.buttons.matching(NSPredicate(format: "label IN %@", ["İzin Ver", "Allow"])).firstMatch.tap()
+        }
+        sleep(1)
+        snap("n1-zil-acik")
+
+        let banner = springboard.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS[c] %@", "yaklaşıyor")).firstMatch
+        XCTAssertTrue(banner.waitForExistence(timeout: 30), "notification banner didn't appear")
+        snap("n2-bildirim")
+
+        // Leave no alert behind.
+        sleep(5)
+        app.buttons["Yaklaşınca haber ver"].firstMatch.tap()
+        let off = app.buttons["Bildirimi kapat"]
+        if off.waitForExistence(timeout: 3) { off.tap() }
+    }
+
     /// Frames right after switching "Yakınımda" to buses, to see how the switch settles.
     func testNearbyBusesTimeline() {
         app.tabBars.buttons["Yakınımda"].tap()

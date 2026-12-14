@@ -61,7 +61,11 @@ final class ArrivalAlerts {
     private func schedule(_ watch: Watch, seconds: Int) {
         let content = UNMutableNotificationContent()
         content.title = "\(watch.line) yaklaşıyor"
-        content.body = "\(watch.plate) · \(watch.stopName) durağına yaklaşık \(watch.leadMinutes) dk"
+        // Fires `leadMinutes` before arrival, or right away when the bus is already closer.
+        let remaining = min(seconds, watch.leadMinutes * 60)
+        content.body = remaining < 60
+            ? "\(watch.plate) · \(watch.stopName) durağına geliyor"
+            : "\(watch.plate) · \(watch.stopName) durağına yaklaşık \(remaining / 60) dk"
         content.sound = .default
         let delay = max(1, TimeInterval(seconds - watch.leadMinutes * 60))
         let request = UNNotificationRequest(
