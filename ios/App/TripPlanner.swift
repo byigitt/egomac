@@ -1,23 +1,43 @@
 import CoreLocation
 import Foundation
 
-/// One way to get there on a single bus: walk → ride → walk.
-struct TripOption: Hashable, Identifiable, Sendable {
+/// One bus ride.
+struct TripLeg: Hashable, Sendable {
     let line: String
-    /// `distance` is the walk from the origin, in metres.
     let board: StopInfo
-    /// `distance` is the walk to the destination, in metres.
     let alight: StopInfo
-    let walkToBoard: Int
     let departure: Date
     /// Departure comes from a live bus rather than the timetable.
     let isLive: Bool
     let stops: Int
     let ride: Int
-    let walkFromAlight: Int
 
-    var id: String { "\(line)|\(board.number)|\(alight.number)" }
-    var arrival: Date { departure.addingTimeInterval(TimeInterval((ride + walkFromAlight) * 60)) }
+    var arrival: Date { departure.addingTimeInterval(TimeInterval(ride * 60)) }
+}
+
+/// Walk → one or two bus legs → walk.
+struct TripOption: Hashable, Identifiable, Sendable {
+    let legs: [TripLeg]
+    let walkToBoard: Int
+    let walkFromAlight: Int
+    /// Walk between the two legs' stops (0 when both use the same stop).
+    var transferWalk = 0
+    /// False for same-named stops, which still need a distance check.
+    var transferVerified = true
+    /// Station entrance to use when the trip starts / ends at a rail station.
+    var boardEntrance: StationEntrance?
+    var alightEntrance: StationEntrance?
+
+    var id: String { legs.map { "\($0.line)@\($0.board.number)>\($0.alight.number)" }.joined(separator: "|") }
+    var departure: Date { legs[0].departure }
+    var arrival: Date { legs[legs.count - 1].arrival.addingTimeInterval(TimeInterval(walkFromAlight * 60)) }
+    var isTransfer: Bool { legs.count > 1 }
+    /// Minutes between getting off the first bus and the second one leaving
+    /// (includes `transferWalk`).
+    var transferWait: Int? {
+        guard legs.count == 2 else { return nil }
+        return Int(legs[1].departure.timeIntervalSince(legs[0].arrival) / 60)
+    }
 }
 
 struct TripPlan: Sendable {
@@ -26,17 +46,36 @@ struct TripPlan: Sendable {
     let walkOnly: Int?
 }
 
-/// Direct (no transfer) bus trips between two points.
+/// Bus and rail trips between two points, direct or with one transfer.
 ///
-/// 1. Stops within `searchRadius` of both ends, with the lines serving them (`YakinDuraklar`).
-/// 2. Lines serving both ends; each line's ordered route and timetable (`DuraklardanGecisSaatleri`).
-/// 3. For every boarding/alighting pair in route order: walk, next departure, ride time from the
-///    timetable, walk. Best per line wins.
-/// 4. The best few are re-timed with live ETAs at their boarding stop (`Otobusler`).
+/// 1. Stops and stations within `searchRadius` of both ends, with the lines serving them (`YakinDuraklar`).
+/// 2. Each candidate line's ordered route and timetable (`DuraklardanGecisSaatleri`).
+/// 3. Direct: board and alight on the same line, in route order.
+///    Transfer: line A to a stop where line B can be boarded later on its route — the same stop,
+///    a same-named stop (hub platforms) or a stop next to a rail station (`StationIndex`).
+///    Timing: next departure after walking there, ride time from the timetable.
+/// 4. The best few are re-timed with live ETAs at their first boarding stop (`Otobusler`).
 enum TripPlanner {
     static let searchRadius = 600
-    static let maxLines = 30
+    /// People walk further to a metro station than to a bus stop.
+    static let stationRadius = 1500
     static let maxOptions = 5
+    static let maxTransferOptions = 3
+    /// Lines per end considered for transfers, nearest stop first.
+    static let transferLinesPerEnd = 12
+    /// Minimum time to change buses at the same stop.
+    static let transferBuffer = 2
+    /// Hubs give each direction its own stop number under the same name
+    /// ("GÜVENPARK"); changing between those is a short walk.
+    static let namedTransferWalk = 3
+    /// Same-named stops further apart than this aren't the same hub.
+    static let maxTransferDistance: Double = 400
+    static let maxTransferWait = 30
+    /// Only buses leaving within this many minutes are offered.
+    static let maxLeadTime = 120
+    /// A transfer is only worth showing if it beats the best direct bus by this much.
+    static let transferGain = 5
+
     /// Walking straight-line distance × detour factor at 80 m/min.
     static func walkMinutes(_ metres: Int) -> Int {
         max(1, Int((Double(metres) * 1.3 / 80).rounded(.up)))
@@ -47,91 +86,208 @@ enum TripPlanner {
             .distance(from: CLLocation(latitude: destination.latitude, longitude: destination.longitude))
         let walkOnly = distance < 1500 ? walkMinutes(Int(distance)) : nil
 
-        async let originStops = EGOAPI.nearbyStops(latitude: origin.latitude, longitude: origin.longitude, radius: searchRadius)
-        async let destinationStops = EGOAPI.nearbyStops(latitude: destination.latitude, longitude: destination.longitude, radius: searchRadius)
-        let (origins, destinations) = try await (originStops, destinationStops)
+        async let originStops = EGOAPI.nearbyStops(
+            latitude: origin.latitude, longitude: origin.longitude, radius: stationRadius, includeStations: true
+        )
+        async let destinationStops = EGOAPI.nearbyStops(
+            latitude: destination.latitude, longitude: destination.longitude, radius: stationRadius, includeStations: true
+        )
+        let (originsNearby, destinationsNearby) = try await (walkable(originStops), walkable(destinationStops))
+        // Walk to the nearest entrance rather than the station's centre point.
+        let (origins, boardEntrances) = viaEntrances(originsNearby, from: origin)
+        let (destinations, alightEntrances) = viaEntrances(destinationsNearby, from: destination)
 
-        let lines = candidateLines(origins: origins, destinations: destinations)
-        let routes = await fetchRoutes(lines)
-        let scheduled = options(origins: origins, destinations: destinations, routes: routes, live: [:], now: now)
+        let fromLines = linesByProximity(origins)
+        let toLines = linesByProximity(destinations)
+        let direct = fromLines.filter(Set(toLines).contains)
+        // Rail lines reach far, so they're always worth trying as a transfer leg.
+        let transferFrom = Set(fromLines.prefix(transferLinesPerEnd)).union(fromLines.filter(Lines.isRail))
+        let transferTo = Set(toLines.prefix(transferLinesPerEnd)).union(toLines.filter(Lines.isRail))
+        let routes = await fetchRoutes(Array(Set(direct).union(transferFrom).union(transferTo)))
+
+        let input = Input(origins: origins, destinations: destinations, routes: routes,
+                          fromLines: transferFrom, toLines: transferTo)
+        let scheduled = options(input, live: [:], now: now)
 
         // Live ETAs only for the boarding stops that matter.
-        let boards = Set(scheduled.prefix(maxOptions).map(\.board.number))
+        let boards = Set(scheduled.map(\.legs[0].board.number))
         let live = await fetchLive(Array(boards))
-        let timed = options(origins: origins, destinations: destinations, routes: routes, live: live, now: now)
-        return TripPlan(options: Array(timed.prefix(maxOptions)), walkOnly: walkOnly)
+        let timed = options(input, live: live, now: now).map { option in
+            var option = option
+            option.boardEntrance = boardEntrances[option.legs[0].board.number]
+            option.alightEntrance = alightEntrances[option.legs[option.legs.count - 1].alight.number]
+            return option
+        }
+        return TripPlan(options: await droppingFarTransfers(timed), walkOnly: walkOnly)
     }
 
-    /// Lines serving both ends, nearest boarding stop first.
-    static func candidateLines(origins: [StopInfo], destinations: [StopInfo]) -> [String] {
-        let destinationLines = Set(destinations.flatMap(\.lines))
-        var seen = Set<String>()
-        return origins
-            .sorted { ($0.distance ?? .max) < ($1.distance ?? .max) }
-            .flatMap(\.lines)
-            .filter { destinationLines.contains($0) && seen.insert($0).inserted }
-            .prefix(maxLines)
-            .map { $0 }
+    /// Stations get their distance measured to the entrance nearest `point`;
+    /// returns the adjusted stops and the chosen entrance per station.
+    private static func viaEntrances(_ stops: [StopInfo], from point: CLLocationCoordinate2D) -> ([StopInfo], [String: StationEntrance]) {
+        var entrances: [String: StationEntrance] = [:]
+        let adjusted = stops.map { stop -> StopInfo in
+            guard stop.isStation, let (entrance, metres) = StationIndex.nearestEntrance(of: stop.number, to: point) else { return stop }
+            entrances[stop.number] = entrance
+            var stop = stop
+            stop.distance = metres
+            return stop
+        }
+        return (adjusted, entrances)
     }
 
-    /// Best option per line, earliest arrival first. Pure — all data passed in.
-    static func options(
-        origins: [StopInfo],
-        destinations: [StopInfo],
-        routes: [String: [RouteStop]],
-        live: [String: [LineArrivals]],
-        now: Date
-    ) -> [TripOption] {
-        let nowMinute = serviceMinute(now)
+    /// Same-named transfer stops are checked against real coordinates; only
+    /// the handful of shown options need the lookup.
+    private static func droppingFarTransfers(_ options: [TripOption]) async -> [TripOption] {
+        let pairs = options.compactMap { option -> (String, String)? in
+            guard !option.transferVerified else { return nil }
+            return (option.legs[0].alight.number, option.legs[1].board.number)
+        }
+        let numbers = Set(pairs.flatMap { [$0.0, $0.1] })
+        let coordinates = await withTaskGroup(of: (String, CLLocation?).self) { group in
+            for number in numbers {
+                group.addTask {
+                    let stop = try? await EGOAPI.stop(number: number)
+                    return (number, stop?.coordinate.map { CLLocation(latitude: $0.latitude, longitude: $0.longitude) })
+                }
+            }
+            var out: [String: CLLocation] = [:]
+            for await (number, location) in group { out[number] = location }
+            return out
+        }
+        return options.filter { option in
+            guard !option.transferVerified else { return true }
+            guard let from = coordinates[option.legs[0].alight.number],
+                  let to = coordinates[option.legs[1].board.number] else { return false }
+            return from.distance(from: to) <= maxTransferDistance
+        }
+    }
+
+    struct Input {
+        let origins: [StopInfo]
+        let destinations: [StopInfo]
+        let routes: [String: [RouteStop]]
+        /// Lines allowed as the first / second leg of a transfer.
+        let fromLines: Set<String>
+        let toLines: Set<String>
+    }
+
+    /// Direct options plus transfers that beat them. Pure — all data passed in.
+    static func options(_ input: Input, live: [String: [LineArrivals]], now: Date) -> [TripOption] {
+        let indexed = input.routes.mapValues(IndexedRoute.init)
+        let direct = directOptions(input, indexed, live: live, now: now)
+        let transfers = transferOptions(input, indexed, live: live, now: now)
+
+        let bestDirect = direct.first?.arrival ?? .distantFuture
+        let worthwhile = transfers
+            .filter { $0.arrival.addingTimeInterval(TimeInterval(transferGain * 60)) <= bestDirect }
+            .prefix(maxTransferOptions)
+        return Array((direct + worthwhile).sorted(by: earlier).prefix(maxOptions))
+    }
+
+    // MARK: - Direct
+
+    private static func directOptions(_ input: Input, _ routes: [String: IndexedRoute], live: [String: [LineArrivals]], now: Date) -> [TripOption] {
         var best: [String: TripOption] = [:]
-
         for (line, route) in routes {
-            var positions: [String: [Int]] = [:]
-            for (index, stop) in route.enumerated() { positions[stop.number, default: []].append(index) }
-
-            for board in origins where board.lines.contains(line) {
-                let walkToBoard = walkMinutes(board.distance ?? 0)
-                let ready = now.addingTimeInterval(TimeInterval(walkToBoard * 60))
-                for boardIndex in positions[board.number] ?? [] {
+            for board in input.origins where board.lines.contains(line) {
+                let walk = walkMinutes(board.distance ?? 0)
+                for boardIndex in route.positions[board.number] ?? [] {
                     guard let (departure, isLive) = nextDeparture(
-                        line: line, at: route[boardIndex], live: live[board.number],
-                        ready: ready, readyMinute: nowMinute + walkToBoard, now: now
+                        line: line, at: route.stops[boardIndex], live: live[board.number], after: walk, now: now
                     ) else { continue }
-
-                    for alight in destinations where alight.lines.contains(line) {
-                        guard let alightIndex = positions[alight.number]?.first(where: { $0 > boardIndex }) else { continue }
-                        let stops = alightIndex - boardIndex
-                        let ride = rideMinutes(from: route[boardIndex], to: route[alightIndex], departure: departure, stops: stops)
-                        let option = TripOption(
-                            line: line, board: board, alight: alight, walkToBoard: walkToBoard,
-                            departure: departure, isLive: isLive, stops: stops, ride: ride,
-                            walkFromAlight: walkMinutes(alight.distance ?? 0)
-                        )
-                        if best[line].map({ option.arrival < $0.arrival }) ?? true { best[line] = option }
+                    for alight in input.destinations where alight.lines.contains(line) {
+                        guard let alightIndex = route.next(alight.number, after: boardIndex) else { continue }
+                        let leg = makeLeg(line: line, route: route, from: boardIndex, to: alightIndex, board: board,
+                                          alight: alight, departure: departure, isLive: isLive)
+                        let option = TripOption(legs: [leg], walkToBoard: walk, walkFromAlight: walkMinutes(alight.distance ?? 0))
+                        if best[line].map({ earlier(option, $0) }) ?? true { best[line] = option }
                     }
                 }
             }
         }
-        return best.values.sorted { ($0.arrival, $0.line) < ($1.arrival, $1.line) }
+        return best.values.sorted(by: earlier)
     }
 
-    /// The first bus we can still catch: live if one is on the road, else the timetable.
-    private static func nextDeparture(
-        line: String, at stop: RouteStop, live: [LineArrivals]?, ready: Date, readyMinute: Int, now: Date
-    ) -> (Date, Bool)? {
+    // MARK: - One transfer
+
+    private static func transferOptions(_ input: Input, _ routes: [String: IndexedRoute], live: [String: [LineArrivals]], now: Date) -> [TripOption] {
+        var best: [String: TripOption] = [:]
+        let firstLines = routes.filter { input.fromLines.contains($0.key) }
+        let secondLines = routes.filter { input.toLines.contains($0.key) }
+
+        for (firstLine, first) in firstLines {
+            for board in input.origins where board.lines.contains(firstLine) {
+                let walk = walkMinutes(board.distance ?? 0)
+                for boardIndex in first.positions[board.number] ?? [] {
+                    guard let (departure, isLive) = nextDeparture(
+                        line: firstLine, at: first.stops[boardIndex], live: live[board.number], after: walk, now: now
+                    ) else { continue }
+
+                    for transferIndex in (boardIndex + 1)..<first.stops.count {
+                        let transferStop = first.stops[transferIndex]
+                        let transferInfo = StopInfo(number: transferStop.number, name: transferStop.name)
+                        var firstLeg: TripLeg?
+
+                        for (secondLine, second) in secondLines where secondLine != firstLine {
+                            for (changeIndex, changeWalk, verified) in second.changes(at: transferStop) {
+                                for alight in input.destinations where alight.lines.contains(secondLine) {
+                                    guard let alightIndex = second.next(alight.number, after: changeIndex) else { continue }
+
+                                    let leg1 = firstLeg ?? makeLeg(line: firstLine, route: first, from: boardIndex, to: transferIndex,
+                                                                   board: board, alight: transferInfo, departure: departure, isLive: isLive)
+                                    firstLeg = leg1
+
+                                    let changeStop = second.stops[changeIndex]
+                                    let ready = serviceMinute(leg1.arrival) + transferBuffer + changeWalk
+                                    guard let minute = changeStop.times.first(where: { $0 >= ready }),
+                                          minute - ready <= maxTransferWait else { continue }
+                                    let departure2 = now.addingTimeInterval(TimeInterval((minute - serviceMinute(now)) * 60))
+                                    let leg2 = makeLeg(line: secondLine, route: second, from: changeIndex, to: alightIndex,
+                                                       board: StopInfo(number: changeStop.number, name: changeStop.name),
+                                                       alight: alight, departure: departure2, isLive: false)
+                                    let option = TripOption(legs: [leg1, leg2], walkToBoard: walk,
+                                                            walkFromAlight: walkMinutes(alight.distance ?? 0),
+                                                            transferWalk: changeWalk, transferVerified: verified)
+                                    let key = "\(firstLine)>\(secondLine)"
+                                    if best[key].map({ earlier(option, $0) }) ?? true { best[key] = option }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return best.values.sorted(by: earlier)
+    }
+
+    // MARK: - Timing
+
+    private static func makeLeg(line: String, route: IndexedRoute, from boardIndex: Int, to alightIndex: Int,
+                                board: StopInfo, alight: StopInfo, departure: Date, isLive: Bool) -> TripLeg {
+        let stops = alightIndex - boardIndex
+        let ride = rideMinutes(to: route.stops[alightIndex], departure: departure, stops: stops)
+        return TripLeg(line: line, board: board, alight: alight, departure: departure, isLive: isLive, stops: stops, ride: ride)
+    }
+
+    /// The first bus we can still catch after walking `walk` minutes: live if
+    /// one is on the road, else the timetable.
+    private static func nextDeparture(line: String, at stop: RouteStop, live: [LineArrivals]?, after walk: Int, now: Date) -> (Date, Bool)? {
+        let ready = now.addingTimeInterval(TimeInterval(walk * 60))
         if let bus = live?.first(where: { $0.line == line })?.buses
             .first(where: { now.addingTimeInterval(TimeInterval($0.seconds)) >= ready }) {
             return (now.addingTimeInterval(TimeInterval(bus.seconds)), true)
         }
-        guard let minute = stop.times.first(where: { $0 >= readyMinute }) else { return nil }
-        return (now.addingTimeInterval(TimeInterval((minute - serviceMinute(now)) * 60)), false)
+        let nowMinute = serviceMinute(now)
+        guard let minute = stop.times.first(where: { $0 >= nowMinute + walk }),
+              minute - nowMinute <= maxLeadTime else { return nil }
+        return (now.addingTimeInterval(TimeInterval((minute - nowMinute) * 60)), false)
     }
 
     /// Timetable difference between the two stops for the same trip, i.e. the
     /// first pass at the alighting stop after departing. EGO's per-stop lists
     /// don't line up trip by trip, so anything outside a plausible city-bus
     /// pace (0.8–4 min per stop) falls back to ~1.2 min per stop.
-    private static func rideMinutes(from board: RouteStop, to alight: RouteStop, departure: Date, stops: Int) -> Int {
+    private static func rideMinutes(to alight: RouteStop, departure: Date, stops: Int) -> Int {
         let departureMinute = serviceMinute(departure)
         let estimate = max(1, Int((Double(stops) * 1.2).rounded()))
         guard let arrival = alight.times.first(where: { $0 > departureMinute }) else { return estimate }
@@ -147,6 +303,26 @@ enum TripPlanner {
         let minute = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
         return minute < RouteStop.serviceDayStart ? minute + 24 * 60 : minute
     }
+
+    private static func earlier(_ a: TripOption, _ b: TripOption) -> Bool {
+        (a.arrival, a.legs.count, a.id) < (b.arrival, b.legs.count, b.id)
+    }
+
+    /// Bus stops within `searchRadius`, stations within `stationRadius`.
+    private static func walkable(_ stops: [StopInfo]) -> [StopInfo] {
+        stops.filter { ($0.distance ?? .max) <= ($0.isStation ? stationRadius : searchRadius) }
+    }
+
+    /// Unique lines at `stops`, nearest stop first.
+    private static func linesByProximity(_ stops: [StopInfo]) -> [String] {
+        var seen = Set<String>()
+        return stops
+            .sorted { ($0.distance ?? .max) < ($1.distance ?? .max) }
+            .flatMap(\.lines)
+            .filter { seen.insert($0).inserted }
+    }
+
+    // MARK: - Fetching
 
     private static func fetchRoutes(_ lines: [String]) async -> [String: [RouteStop]] {
         await withTaskGroup(of: (String, [RouteStop]?).self) { group in
@@ -168,6 +344,41 @@ enum TripPlanner {
             for await (stop, lines) in group { out[stop] = lines }
             return out
         }
+    }
+}
+
+/// A route with stop-number / stop-name → positions lookups (ring lines visit a stop twice).
+private struct IndexedRoute {
+    let stops: [RouteStop]
+    let positions: [String: [Int]]
+    let byName: [String: [Int]]
+
+    init(_ stops: [RouteStop]) {
+        self.stops = stops
+        var positions: [String: [Int]] = [:]
+        var byName: [String: [Int]] = [:]
+        for (index, stop) in stops.enumerated() {
+            positions[stop.number, default: []].append(index)
+            byName[stop.name, default: []].append(index)
+        }
+        self.positions = positions
+        self.byName = byName
+    }
+
+    func next(_ number: String, after index: Int) -> Int? {
+        positions[number]?.first { $0 > index }
+    }
+
+    /// Where this route can be boarded from `stop`, best first: the same stop,
+    /// a same-named stop (unverified, short walk), or a stop next to a rail
+    /// station on either side.
+    func changes(at stop: RouteStop) -> [(index: Int, walk: Int, verified: Bool)] {
+        if let same = positions[stop.number]?.first { return [(same, 0, true)] }
+        if let named = byName[stop.name]?.first { return [(named, TripPlanner.namedTransferWalk, false)] }
+        for neighbour in StationIndex.linked[stop.number] ?? [] {
+            if let index = positions[neighbour]?.first { return [(index, StationIndex.walkMinutes, true)] }
+        }
+        return []
     }
 }
 

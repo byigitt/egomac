@@ -29,21 +29,22 @@ enum EGOAPI {
 
     static func stop(number: String) async throws -> StopInfo? {
         let rows: [StopRow] = try await get(hibrit, fnc: "Durak", ["KOD": number])
-        return rows.lazy.compactMap(\.info).first
+        return rows.lazy.compactMap { $0.info(includeStations: true) }.first
     }
 
     /// Name or number search; EGO caps it at 30 rows.
     static func searchStops(_ query: String) async throws -> [StopInfo] {
         let rows: [StopRow] = try await get(hibrit, fnc: "Duraklar", ["QUERY": query])
-        return rows.compactMap(\.info)
+        return rows.compactMap { $0.info(includeStations: false) }
     }
 
-    /// Bus stops around a point, nearest first.
-    static func nearbyStops(latitude: Double, longitude: Double, radius: Int) async throws -> [StopInfo] {
+    /// Bus stops (and, with `includeStations`, rail stations) around a point, nearest first.
+    static func nearbyStops(latitude: Double, longitude: Double, radius: Int, includeStations: Bool = false) async throws -> [StopInfo] {
         let rows: [StopRow] = try await get(hibrit, fnc: "YakinDuraklar", [
             "LAT": String(latitude), "LNG": String(longitude), "MSF": String(radius),
         ])
-        return rows.compactMap(\.info).sorted { ($0.distance ?? .max) < ($1.distance ?? .max) }
+        return rows.compactMap { $0.info(includeStations: includeStations) }
+            .sorted { ($0.distance ?? .max) < ($1.distance ?? .max) }
     }
 
     /// A line's stops in route order, each with today's scheduled pass times.
@@ -194,9 +195,11 @@ private struct StopRow: Decodable {
     let msf: Lenient?
     let hatlar: Lenient?
 
-    /// Rail stations come back with codes like "M1"; the bus endpoints can't serve them.
-    var info: StopInfo? {
-        guard let number = kod?.string, number.allSatisfy(\.isNumber), let name = ad?.string else { return nil }
+    /// Rail stations come back with codes like "M1". The live bus endpoints
+    /// only have timetable rows for them, so only the trip planner wants them.
+    func info(includeStations: Bool) -> StopInfo? {
+        guard let number = kod?.string, includeStations || number.allSatisfy(\.isNumber),
+              let name = ad?.string else { return nil }
         return StopInfo(
             number: number,
             name: name,

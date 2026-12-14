@@ -13,6 +13,9 @@ struct StopInfo: Codable, Hashable, Identifiable, Sendable {
 
     var id: String { number }
 
+    /// Rail stations have codes like "M1" / "A14"; bus stops are numeric.
+    var isStation: Bool { !number.allSatisfy(\.isNumber) }
+
     var coordinate: CLLocationCoordinate2D? {
         guard let latitude, let longitude else { return nil }
         return CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
@@ -103,8 +106,17 @@ enum ETA {
     }
 }
 
+enum Lines {
+    /// Metro (M1, M4), Ankaray (A1) and Başkentray (B1); EGO codes each
+    /// direction separately: "M1-D" / "M1-G".
+    static func isRail(_ line: String) -> Bool {
+        line.range(of: #"^[MAB]\d+-[DG]$"#, options: .regularExpression) != nil
+    }
+}
+
 extension Color {
     static let ego = Color(red: 0.84, green: 0.12, blue: 0.16)
+    static let rail = Color(red: 0.11, green: 0.36, blue: 0.72)
 
     static func occupancy(_ label: String) -> Color {
         let value = label.lowercased()

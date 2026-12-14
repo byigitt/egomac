@@ -81,11 +81,11 @@ struct TripView: View {
                     Label("Yürüyerek yaklaşık \(walk) dk", systemImage: "figure.walk")
                 }
                 if plan.options.isEmpty {
-                    Text("Buradan oraya direkt otobüs yok. Aktarmalı rotalar için Haritalar'ı dene.")
+                    Text("Tek aktarmayla gidilebilen bir otobüs bulamadım. Metro dahil rotalar için Haritalar'ı dene.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(plan.options) { option in
-                    NavigationLink(value: Route.line(option.line, option.board)) {
+                    NavigationLink(value: Route.trip(option)) {
                         TripOptionRow(option: option)
                     }
                 }
@@ -132,25 +132,30 @@ struct TripView: View {
 private struct TripOptionRow: View {
     let option: TripOption
 
+    private var first: TripLeg { option.legs[0] }
+
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            LineBadge(line: option.line)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 4) {
-                    if option.isLive {
+                    ForEach(Array(option.legs.enumerated()), id: \.offset) { index, leg in
+                        if index > 0 {
+                            Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.secondary)
+                        }
+                        LineBadge(line: leg.line)
+                    }
+                }
+                HStack(spacing: 4) {
+                    if first.isLive {
                         Circle().fill(.green).frame(width: 6, height: 6)
                     }
-                    Text("\(option.departure.formatted(date: .omitted, time: .shortened)) · \(option.board.name)")
+                    Text("\(first.departure.formatted(date: .omitted, time: .shortened)) · \(first.board.name)")
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(2)
                 }
-                Text("\(Image(systemName: "figure.walk")) \(option.walkToBoard) dk · \(option.stops) durak · \(Image(systemName: "figure.walk")) \(option.walkFromAlight) dk")
+                Text(summary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("\(option.alight.name) durağında in")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
             }
             Spacer(minLength: 4)
             VStack(alignment: .trailing, spacing: 1) {
@@ -165,5 +170,94 @@ private struct TripOptionRow: View {
 
     private var total: Int {
         max(1, Int(option.arrival.timeIntervalSinceNow / 60))
+    }
+
+    /// "🚶 6 dk · 10 durak · 🚶 9 dk" / "🚶 4 dk · 19 durak · aktarma KIZILAY · 31 durak · 🚶 4 dk"
+    private var summary: String {
+        var parts = ["🚶 \(option.walkToBoard) dk" + (option.boardEntrance?.label.map { " (\($0))" } ?? "")]
+        for (index, leg) in option.legs.enumerated() {
+            if index > 0 { parts.append("aktarma \(leg.board.name)") }
+            parts.append("\(leg.stops) durak")
+        }
+        parts.append("🚶 \(option.walkFromAlight) dk" + (option.alightEntrance?.label.map { " (\($0))" } ?? ""))
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// Step-by-step instructions for one option; each bus leg opens its line.
+struct TripDetailView: View {
+    let option: TripOption
+
+    var body: some View {
+        List {
+            Section {
+                if let entrance = option.boardEntrance {
+                    step("figure.walk", "\(option.walkToBoard) dk yürü",
+                         detail: "\(option.legs[0].board.name): \(entrance.instruction(entering: true))")
+                } else {
+                    step("figure.walk", "\(option.walkToBoard) dk yürü", to: option.legs[0].board)
+                }
+                ForEach(Array(option.legs.enumerated()), id: \.offset) { index, leg in
+                    if index > 0 { transferStep(into: leg) }
+                    NavigationLink(value: Route.line(leg.line, leg.board)) { legRow(leg) }
+                }
+                if let entrance = option.alightEntrance {
+                    step("figure.walk", "\(entrance.instruction(entering: false)), \(option.walkFromAlight) dk yürü",
+                         detail: "Varış ~\(time(option.arrival))")
+                } else {
+                    step("figure.walk", "\(option.walkFromAlight) dk yürü", detail: "Varış ~\(time(option.arrival))")
+                }
+            } footer: {
+                Text("Varış saatleri tarifeden tahmin edilir; ● canlı veri.")
+            }
+        }
+        .navigationTitle(option.legs.map(\.line).joined(separator: " › "))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func legRow(_ leg: TripLeg) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            LineBadge(line: leg.line)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    if leg.isLive { Circle().fill(.green).frame(width: 6, height: 6) }
+                    Text("\(time(leg.departure)) bin → \(time(leg.arrival)) in").font(.subheadline.weight(.semibold))
+                }
+                Text("\(leg.board.name) (\(leg.board.number))").font(.caption)
+                Text("\(leg.stops) durak · ~\(leg.ride) dk → \(leg.alight.name) (\(leg.alight.number))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func transferStep(into leg: TripLeg) -> some View {
+        let wait = option.transferWait ?? 0
+        if option.transferWalk > 0 {
+            step("arrow.triangle.swap", "Aktarma · \(wait) dk",
+                 detail: "\(option.transferWalk) dk yürü: \(leg.board.name) (\(leg.board.number)) durağına geç")
+        } else {
+            step("arrow.triangle.swap", "Aktarma · \(wait) dk", detail: "Aynı durakta bekle: \(leg.board.name) (\(leg.board.number))")
+        }
+    }
+
+    private func step(_ symbol: String, _ title: String, to stop: StopInfo) -> some View {
+        step(symbol, title, detail: "\(stop.name) (\(stop.number)) durağına")
+    }
+
+    private func step(_ symbol: String, _ title: String, detail: String) -> some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(.secondary)
+        }
+    }
+
+    private func time(_ date: Date) -> String {
+        date.formatted(date: .omitted, time: .shortened)
     }
 }

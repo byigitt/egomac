@@ -37,6 +37,13 @@ final class ScreenshotTests: XCTestCase {
         app.tabBars.buttons["Yakınımda"].tap()
         sleep(6)
         snap("5-yakinimda")
+        let tree = XCTAttachment(string: app.debugDescription)
+        tree.name = "yakinimda-tree"
+        tree.lifetime = .keepAlways
+        add(tree)
+        tapBusesSegment()
+        sleep(6)
+        snap("5b-yakinimda-otobus")
 
         // Trip planning from the current location.
         app.tabBars.buttons["Git"].tap()
@@ -52,6 +59,18 @@ final class ScreenshotTests: XCTestCase {
         suggestion.tap()
         XCTAssertTrue(waitForTripResults())
         snap("7-git-sonuc")
+
+        let option = firstHittableRow()
+        option.tap()
+        sleep(2)
+        snap("8-git-detay")
+    }
+
+    /// Taps the "Otobüsler" (middle) segment by position: iOS 26 doesn't expose SwiftUI's
+    /// segmented picker as a segmentedControl, and other tabs' screens stay in the tree with
+    /// same-named elements that still report as hittable.
+    private func tapBusesSegment() {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.087)).tap()
     }
 
     /// Results are in once the "Rota aranıyor…" row is gone.

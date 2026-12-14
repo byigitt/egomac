@@ -95,12 +95,13 @@ private struct StopSection: View {
             case .loaded(let lines, _) where lines.isEmpty:
                 Text("Şu an sefer yok").foregroundStyle(.secondary)
             case .loaded(let lines, let fetchedAt):
-                ForEach(lines) { line in
+                ForEach(store.ordered(lines)) { line in
                     NavigationLink(value: Route.line(line.line, stop)) {
                         LineRow(
                             line: line,
                             fetchedAt: fetchedAt,
-                            watching: store.alerts.watch(line: line.line, at: stop.number) != nil
+                            watching: store.alerts.watch(line: line.line, at: stop.number) != nil,
+                            favorite: store.favoriteLines.contains(line.line)
                         )
                     }
                 }

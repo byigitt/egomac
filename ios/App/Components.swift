@@ -3,6 +3,7 @@ import SwiftUI
 enum Route: Hashable {
     case stop(StopInfo)
     case line(String, StopInfo)
+    case trip(TripOption)
 }
 
 extension View {
@@ -21,8 +22,45 @@ extension View {
             switch route {
             case .stop(let stop): StopDetailView(stop: stop)
             case .line(let line, let stop): LineDetailView(line: line, stop: stop)
+            case .trip(let option): TripDetailView(option: option)
             }
         }
+    }
+}
+
+/// Map pin for a stop: its number, so it can be matched with the sign at the stop.
+/// Rail stations get the rail colour and a train glyph.
+struct StopPin: View {
+    let stop: StopInfo
+
+    var body: some View {
+        let colour = stop.isStation ? Color.rail : Color.ego
+        HStack(spacing: 2) {
+            if stop.isStation { Image(systemName: "tram.fill") }
+            Text(stop.number).monospacedDigit()
+        }
+        .font(.caption2.weight(.bold))
+        .foregroundStyle(colour)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 2)
+        .background(.white, in: .capsule)
+        .overlay(Capsule().stroke(colour, lineWidth: 1.5))
+    }
+}
+
+/// Map pin for a live bus: its line.
+struct BusPin: View {
+    let line: String
+
+    var body: some View {
+        Label(line, systemImage: "bus.fill")
+            .labelStyle(.titleAndIcon)
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(Color.ego, in: .capsule)
+            .overlay(Capsule().stroke(.white, lineWidth: 1))
     }
 }
 
@@ -30,12 +68,16 @@ struct LineBadge: View {
     let line: String
 
     var body: some View {
-        Text(line)
-            .font(.subheadline.monospaced().weight(.bold))
-            .foregroundStyle(.white)
-            .frame(minWidth: 52)
-            .padding(.vertical, 5)
-            .background(Color.ego, in: .rect(cornerRadius: 6))
+        let rail = Lines.isRail(line)
+        HStack(spacing: 3) {
+            if rail { Image(systemName: "tram.fill").font(.caption2) }
+            Text(line).font(.subheadline.monospaced().weight(.bold))
+        }
+        .foregroundStyle(.white)
+        .frame(minWidth: 52)
+        .padding(.horizontal, rail ? 4 : 0)
+        .padding(.vertical, 5)
+        .background(rail ? Color.rail : Color.ego, in: .rect(cornerRadius: 6))
     }
 }
 
@@ -44,6 +86,7 @@ struct LineRow: View {
     let line: LineArrivals
     let fetchedAt: Date
     let watching: Bool
+    let favorite: Bool
 
     var body: some View {
         HStack(spacing: 12) {
@@ -58,6 +101,9 @@ struct LineRow: View {
                 }
             }
             Spacer(minLength: 8)
+            if favorite {
+                Image(systemName: "star.fill").font(.caption).foregroundStyle(.yellow)
+            }
             if watching {
                 Image(systemName: "bell.fill").font(.caption).foregroundStyle(Color.ego)
             }

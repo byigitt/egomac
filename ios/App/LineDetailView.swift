@@ -32,7 +32,17 @@ struct LineDetailView: View {
         }
         .navigationTitle(line)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { alertMenu } }
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    store.toggleFavorite(line: line)
+                } label: {
+                    Image(systemName: store.favoriteLines.contains(line) ? "star.fill" : "star")
+                }
+                .accessibilityLabel(store.favoriteLines.contains(line) ? "Favorilerden çıkar" : "Favorilere ekle")
+                alertMenu
+            }
+        }
         .refreshable { await loadBuses() }
         .polling(every: 15) { await loadBuses() }
         .task { passTimes = (try? await EGOAPI.passTimes(line: line, stop: stop.number)) ?? [] }
@@ -49,17 +59,11 @@ struct LineDetailView: View {
     private var map: some View {
         Map(initialPosition: .automatic) {
             if let coordinate = stop.coordinate {
-                Marker(stop.name, systemImage: "mappin", coordinate: coordinate).tint(Color.ego)
+                Annotation(stop.name, coordinate: coordinate) { StopPin(stop: stop) }
             }
             ForEach(upcoming) { bus in
                 if let coordinate = bus.coordinate {
-                    Annotation(bus.plate, coordinate: coordinate) {
-                        Image(systemName: "bus.fill")
-                            .font(.caption)
-                            .foregroundStyle(.white)
-                            .padding(6)
-                            .background(Color.ego, in: .circle)
-                    }
+                    Annotation(bus.plate, coordinate: coordinate) { BusPin(line: bus.line) }
                 }
             }
         }
